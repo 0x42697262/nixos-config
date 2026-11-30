@@ -3,7 +3,10 @@
   myProfiles.browsers.enable = true;
   myProfiles.llmAgents.enable = true;
 
-  environment.systemPackages = [ pkgs.kitty ];
+  environment.systemPackages = [
+    pkgs.kitty
+    pkgs.gh
+  ];
 
   programs._1password.enable = true;
   programs._1password-gui = {

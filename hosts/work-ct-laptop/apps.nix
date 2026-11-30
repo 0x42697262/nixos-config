@@ -2,6 +2,8 @@
 {
   myProfiles.browsers.enable = true;
 
+  environment.systemPackages = [ pkgs.gh ];
+
   programs._1password.enable = true;
   programs._1password-gui = {
     enable = true;
