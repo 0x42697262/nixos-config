@@ -6,6 +6,7 @@
   environment.systemPackages = [
     pkgs.kitty
     pkgs.gh
+    pkgs.wl-clipboard-rs
   ];
 
   programs._1password.enable = true;
