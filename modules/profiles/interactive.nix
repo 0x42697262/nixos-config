@@ -28,7 +28,10 @@ in
     environment.systemPackages = with pkgs; [
       btop
       curl
+      fd
+      fzf
       lsd
+      lsof
       ncdu
       ripgrep
       unzip

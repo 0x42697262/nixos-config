@@ -1,8 +1,13 @@
 { pkgs, ... }:
 {
   myProfiles.browsers.enable = true;
+  myProfiles.llmAgents.enable = true;
 
-  environment.systemPackages = [ pkgs.gh ];
+  environment.systemPackages = [
+    pkgs.kitty
+    pkgs.gh
+    pkgs.wl-clipboard-rs
+  ];
 
   programs._1password.enable = true;
   programs._1password-gui = {

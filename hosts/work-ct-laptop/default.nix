@@ -1,6 +1,12 @@
-{ pkgs, ... }:
+{
+  inputs,
+  lib,
+  pkgs,
+  ...
+}:
 {
   imports = [
+    inputs.lanzaboote.nixosModules.lanzaboote
     ./hardware.nix
     ./desktop.nix
     ./apps.nix
@@ -11,10 +17,7 @@
   myProfiles.cachyos = {
     enable = true;
 
-    kernel.binaryCache = {
-      substituters = [ "https://cache.lantian.pub/lantian" ];
-      trustedPublicKeys = [ "lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ=" ];
-    };
+    kernel.enable = false;
 
     gpu.nvidia = {
       enable = true;
@@ -31,10 +34,6 @@
             url = "${base}/0002-fix-dp-add-Bigscreen-Beyond-VR-headset-to-WAR-databa.patch";
             hash = "sha256-cNwTepvW6VrkueKWrMJNPhOhOHhsb13VSdy806MwWQY=";
           })
-          (pkgs.fetchurl {
-            url = "${base}/0004-Open-sysfs-config-from-the-userspace-root-on-7.3.patch";
-            hash = "sha256-pruuHakb6tcDDteKFh3t0tyNONSV74evJGc2Qu8dfKk=";
-          })
         ];
     };
   };
@@ -49,8 +48,15 @@
   myProfiles.firmware.cpu = "intel";
   myProfiles.networkTuning.regulatoryDomain = "JP";
 
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = true;
+  boot.kernelParams = [ "efi_pstore.pstore_disable=1" ];
+
+  boot.loader.systemd-boot.enable = lib.mkForce false;
+  boot.loader.efi.canTouchEfiVariables = false;
+  boot.lanzaboote = {
+    enable = true;
+    pkiBundle = "/var/lib/sbctl";
+  };
+  environment.systemPackages = [ pkgs.sbctl ];
 
   networking.hostName = "work-ct-laptop";
   networking.networkmanager.enable = true;
