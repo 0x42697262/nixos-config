@@ -49,5 +49,14 @@ in
     ];
   };
 
+  swapDevices = [
+    {
+      device = "/swapfile";
+      priority = 0;
+    }
+  ];
+  boot.resumeDevice = "/dev/vg/root";
+  boot.kernelParams = [ "resume_offset=132663" ];
+
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
 }
