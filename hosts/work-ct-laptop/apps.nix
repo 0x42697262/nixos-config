@@ -3,9 +3,12 @@
   myProfiles.browsers.enable = true;
   myProfiles.llmAgents.enable = true;
 
+  hardware.opentabletdriver.enable = true;
+
   environment.systemPackages = [
     pkgs.kitty
     pkgs.gh
+    pkgs.osu-lazer-bin
     pkgs.wl-clipboard-rs
   ];
 
