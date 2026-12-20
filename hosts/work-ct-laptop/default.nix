@@ -48,7 +48,10 @@
   myProfiles.firmware.cpu = "intel";
   myProfiles.networkTuning.regulatoryDomain = "JP";
 
-  boot.kernelParams = [ "efi_pstore.pstore_disable=1" ];
+  boot.kernelParams = [
+    "efi_pstore.pstore_disable=1"
+    "acpi_backlight=native"
+  ];
 
   boot.loader.systemd-boot.enable = lib.mkForce false;
   boot.loader.efi.canTouchEfiVariables = false;
