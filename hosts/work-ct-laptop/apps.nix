@@ -88,4 +88,12 @@
   networking.firewall.trustedInterfaces = [ "incusbr0" ];
 
   users.users.chicken.extraGroups = [ "incus-admin" ];
+
+  services.udev.packages = [
+  (pkgs.writeTextDir "lib/udev/rules.d/70-ugreen-link.rules" ''
+    SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05e3", ATTR{idProduct}=="0627", TAG+="uaccess", MODE="0660", GROUP="ugreen-link"
+    ''
+  )
+  ];
+   users.groups.ugreen-link = { };
 }
