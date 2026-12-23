@@ -22,6 +22,7 @@ in
     # Extras beyond the shell/editor basics.
     programs.git.enable = true;
     programs.lazygit.enable = true;
+    programs.direnv.enable = true;
     programs.tmux.enable = true;
     programs.ssh.startAgent = true;
 
