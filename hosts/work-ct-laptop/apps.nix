@@ -89,6 +89,19 @@
 
   users.users.chicken.extraGroups = [ "incus-admin" ];
 
+  users.users.root.subUidRanges = [
+    {
+      startUid = 1000;
+      count = 1;
+    }
+  ];
+  users.users.root.subGidRanges = [
+    {
+      startGid = 100;
+      count = 1;
+    }
+  ];
+
   services.udev.packages = [
   (pkgs.writeTextDir "lib/udev/rules.d/70-ugreen-link.rules" ''
     SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05e3", ATTR{idProduct}=="0627", TAG+="uaccess", MODE="0660", GROUP="ugreen-link"
