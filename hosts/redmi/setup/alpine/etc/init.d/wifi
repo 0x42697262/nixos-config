@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+
+description="Wi-Fi on wlan0 without Android (wpa_supplicant + udhcpc)"
+IFACE=${IFACE:-wlan0}
+MAC=${MAC:-}
+WPA_CONF=${WPA_CONF:-/etc/wpa_supplicant/wpa_supplicant.conf}
+
+start() {
+	ebegin "Starting Wi-Fi on ${IFACE}"
+	ip rule flush
+	ip rule add pref 32766 lookup main
+	ip rule add pref 32767 lookup default
+	ip -6 rule flush
+	ip -6 rule add pref 32766 lookup main
+	ip addr flush dev "${IFACE}"
+	if [ -n "${MAC}" ]; then
+		ip link set "${IFACE}" down
+		ip link set "${IFACE}" address "${MAC}"
+	fi
+	ip link set "${IFACE}" up
+	wpa_supplicant -B -i "${IFACE}" -D nl80211 -c "${WPA_CONF}" \
+		-P /run/wpa_supplicant.${IFACE}.pid
+	udhcpc -i "${IFACE}" -b -p /run/udhcpc.${IFACE}.pid -x hostname:redmi
+	eend $?
+}
+
+stop() {
+	ebegin "Stopping Wi-Fi on ${IFACE}"
+	[ -f /run/udhcpc.${IFACE}.pid ] && kill "$(cat /run/udhcpc.${IFACE}.pid)" 2>/dev/null
+	[ -f /run/wpa_supplicant.${IFACE}.pid ] && kill "$(cat /run/wpa_supplicant.${IFACE}.pid)" 2>/dev/null
+	ip addr flush dev "${IFACE}"
+	eend 0
+}

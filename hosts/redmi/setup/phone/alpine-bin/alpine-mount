@@ -1,0 +1,26 @@
+#!/system/bin/sh
+ALPINE_ROOT=${ALPINE_ROOT:-/data/alpine/rootfs}
+R=$ALPINE_ROOT
+
+is_mnt() { mountpoint -q "$1" 2>/dev/null; }
+
+if ! is_mnt "$R"; then
+  mount -o bind "$R" "$R"
+  mount -o remount,bind,suid,dev,exec "$R"
+fi
+
+is_mnt "$R/proc"    || mount -t proc proc "$R/proc"
+is_mnt "$R/sys"     || mount -o bind /sys "$R/sys"
+is_mnt "$R/sys/fs/cgroup" || mount -o bind /sys/fs/cgroup "$R/sys/fs/cgroup"
+is_mnt "$R/dev"     || mount -o bind /dev "$R/dev"
+is_mnt "$R/dev/pts" || mount -o bind /dev/pts "$R/dev/pts"
+mkdir -p /dev/shm
+is_mnt "$R/dev/shm" || mount -t tmpfs -o mode=1777,nosuid,nodev shm "$R/dev/shm"
+is_mnt "$R/tmp"     || mount -t tmpfs -o mode=1777,nosuid,nodev tmp "$R/tmp"
+is_mnt "$R/run"     || mount -t tmpfs -o mode=0755,nosuid,nodev run "$R/run"
+
+mkdir -p "$R/mnt/sdcard"
+is_mnt "$R/mnt/sdcard" || mount -o bind /data/media/0 "$R/mnt/sdcard"
+
+mkdir -p "$R/run/openrc"
+[ -e "$R/run/openrc/softlevel" ] || touch "$R/run/openrc/softlevel"

@@ -123,6 +123,11 @@
           modules = [ ./hosts/work-ct-e14-gen6 ];
         };
 
+        redmi = mkHost {
+          system = "aarch64-linux";
+          modules = [ ./hosts/redmi ];
+        };
+
         # work-ct = mkHost {
         #   system = "x86_64-linux";
         #   modules = [ ./hosts/work-ct ];

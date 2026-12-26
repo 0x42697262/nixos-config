@@ -1,0 +1,9 @@
+#!/system/bin/sh
+ALPINE_ROOT=${ALPINE_ROOT:-/data/alpine/rootfs}
+"${0%/*}/alpine-mount"
+U=${1:-root}; [ $# -gt 0 ] && shift
+ENV="/usr/bin/env -i TERM=${TERM:-xterm-256color} LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+if [ $# -gt 0 ]; then
+  exec chroot "$ALPINE_ROOT" $ENV /bin/su -l "$U" -c "$*"
+fi
+exec chroot "$ALPINE_ROOT" $ENV /bin/su -l "$U"

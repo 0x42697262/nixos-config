@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+description="NixOS container (systemd-nspawn)"
+command="${NSPAWN}"
+command_args="-D ${NIXOS_ROOT} -M redmi --boot --register=no --keep-unit \
+	--resolv-conf=copy-host --timezone=off --link-journal=no \
+	--kill-signal=SIGRTMIN+3 --console=pipe"
+command_background=yes
+pidfile=/run/${RC_SVCNAME}.pid
+output_log=/var/log/nixos-container.log
+error_log=/var/log/nixos-container.log
+retry="TERM/60/KILL/5"
+
+start_pre() {
+	if [ ! -s "${NIXOS_ROOT}/etc/machine-id" ]; then
+		tr -d '-' < /proc/sys/kernel/random/uuid > "${NIXOS_ROOT}/etc/machine-id"
+	fi
+	[ -d /sys/fs/cgroup ] && [ -e /sys/fs/cgroup/cgroup.procs ] || {
+		eerror "/sys/fs/cgroup (cgroup v2) is not mounted in Alpine (see alpine-mount)"
+		return 1
+	}
+}

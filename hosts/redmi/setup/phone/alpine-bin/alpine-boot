@@ -1,0 +1,16 @@
+#!/system/bin/sh
+ALPINE_ROOT=${ALPINE_ROOT:-/data/alpine/rootfs}
+LOG=/data/alpine/boot.log
+{
+  echo "=== alpine-boot: $(date)"
+  "${0%/*}/alpine-mount"
+  chroot "$ALPINE_ROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /sbin/openrc default
+  echo "openrc exit=$?"
+  if [ -e /data/alpine/headless ]; then
+    until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
+    sleep 20
+    echo "headless: stopping Android's framework"
+    "${0%/*}/android-off"
+    echo "android-off exit=$?"
+  fi
+} >> "$LOG" 2>&1

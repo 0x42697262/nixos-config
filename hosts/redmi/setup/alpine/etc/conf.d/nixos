@@ -1,0 +1,2 @@
+NIXOS_ROOT=/var/lib/machines/redmi
+NSPAWN=/nix/var/nix/gcroots/nspawn-systemd/bin/systemd-nspawn

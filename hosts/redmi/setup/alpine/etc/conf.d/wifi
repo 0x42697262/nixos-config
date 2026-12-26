@@ -1,0 +1,3 @@
+IFACE=wlan0
+WPA_CONF=/etc/wpa_supplicant/wpa_supplicant.conf
+MAC=

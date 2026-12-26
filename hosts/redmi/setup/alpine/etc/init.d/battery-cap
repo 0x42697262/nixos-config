@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+
+description="Keep the battery between START_AT and STOP_AT percent"
+command=/usr/local/sbin/battery-cap
+command_background=yes
+pidfile=/run/${RC_SVCNAME}.pid
+output_log=/var/log/battery-cap.log
+error_log=/var/log/battery-cap.log
+
+start_pre() {
+	export STOP_AT START_AT INTERVAL
+}
+
+stop_post() {
+	echo 0 > /sys/class/qcom-battery/input_suspend
+}

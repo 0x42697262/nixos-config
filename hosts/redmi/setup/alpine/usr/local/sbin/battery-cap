@@ -1,0 +1,23 @@
+#!/bin/sh
+STOP_AT=${STOP_AT:-80}
+START_AT=${START_AT:-60}
+INTERVAL=${INTERVAL:-60}
+CAP=/sys/class/power_supply/battery/capacity
+SUSPEND=/sys/class/qcom-battery/input_suspend
+
+log() { echo "$(date '+%F %T') $*"; }
+
+[ -r "$CAP" ] && [ -w "$SUSPEND" ] || { log "missing $CAP or $SUSPEND"; exit 1; }
+[ "$START_AT" -lt "$STOP_AT" ] || { log "START_AT must be below STOP_AT"; exit 1; }
+log "started: stop charging at ${STOP_AT}%, resume at ${START_AT}%, check every ${INTERVAL}s"
+
+while :; do
+  level=$(cat "$CAP")
+  state=$(cat "$SUSPEND")
+  if [ "$level" -ge "$STOP_AT" ] && [ "$state" != 1 ]; then
+    echo 1 > "$SUSPEND" && log "battery ${level}% >= ${STOP_AT}%: charging paused"
+  elif [ "$level" -le "$START_AT" ] && [ "$state" != 0 ]; then
+    echo 0 > "$SUSPEND" && log "battery ${level}% <= ${START_AT}%: charging resumed"
+  fi
+  sleep "$INTERVAL"
+done

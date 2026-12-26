@@ -1,0 +1,11 @@
+#!/system/bin/sh
+ALPINE_ROOT=${ALPINE_ROOT:-/data/alpine/rootfs}
+R=$ALPINE_ROOT
+if mountpoint -q "$R/run"; then
+  chroot "$R" /sbin/openrc shutdown >/dev/null 2>&1
+fi
+for m in mnt/sdcard run tmp dev/shm dev/pts dev sys/fs/cgroup sys proc; do
+  mountpoint -q "$R/$m" && umount -l "$R/$m"
+done
+mountpoint -q "$R" && umount -l "$R"
+exit 0
