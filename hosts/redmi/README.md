@@ -9,7 +9,7 @@ The full build and rescue guide, from regaining access to the phone up to this c
 ```
 Android kernel (custom build, SETUP.md §9) ── Android init + vendor services + adbd + Magisk
   └─ Alpine Linux chroot: OpenRC, sshd :22, Wi-Fi in headless mode, battery cap, nix-daemon
-       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty :3923, FileBrowser :8080
+       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty 127.0.0.1:3923, FileBrowser Quantum :8080
 ```
 
 - **Android stays.** Its kernel, init and vendor services drive the hardware (Wi-Fi firmware, storage encryption, charging). In headless mode its app layer is stopped (SETUP.md §4.9).
@@ -21,9 +21,9 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 | File | Contents |
 |---|---|
 | `default.nix` | Container basics, SSH, user, Nix settings |
-| `storage.nix` | The `storage` system account that owns the shared file folder |
+| `storage.nix` | The `storage` system account and the shared folders `/srv/storage` and `/srv/storage/guest` |
 | `copyparty.nix` | copyparty file server (systemd service written here; nixpkgs has no module) |
-| `filebrowser.nix` | FileBrowser web file manager (nixpkgs module) |
+| `quantum.nix` | FileBrowser Quantum web file manager (systemd service written here; nixpkgs has the package but no module) |
 | `health.nix` | The `phone-health` command: battery and storage health report |
 | `SETUP.md` | ArchWiki-style guide for the whole phone |
 | `setup/` | Scripts and config files used by SETUP.md (Alpine, kernel build, NixOS bootstrap) |
@@ -58,32 +58,41 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 
 | Setting | Why |
 |---|---|
-| `users.users.storage` (system user) and `users.groups.storage` | Shared service account for copyparty and FileBrowser. FileBrowser's module creates its root folder with mode `0700` for its own user, so both services must run as the same account to see the same files |
+| `users.users.storage` (system user) and `users.groups.storage` | One service account for copyparty and FileBrowser Quantum, so both see and write the same files |
+| `systemd.tmpfiles.rules`: `d /srv/storage 0700 storage storage`, `d /srv/storage/guest …` | Creates the shared folder and the guest folder, private to `storage` |
 
 ### copyparty.nix
 
 | Setting | Why |
 |---|---|
-| `/etc/copyparty.conf` → `p: 3923` | Listen port |
+| `/etc/copyparty.conf` → `i: 127.0.0.1`, `p: 3923` | Listen **only on localhost**, port 3923. Nothing on the network reaches copyparty directly; access goes through an SSH tunnel now, and through Cloudflare Tunnel + Access later |
 | `e2dsa` | File index: search, dedup and resumable uploads |
 | `hist: /var/lib/copyparty/hist` | Keeps the index **out of** `/srv/storage`, so the files folder stays clean |
 | `shr: /shr` | Enables share links under `/shr/` |
 | `% /var/lib/copyparty/accounts.conf` | Accounts come from a file outside the world-readable Nix store |
-| `[/]` → `/srv/storage`, `accs: rwmda: ${redmiUser}` | The share and its permissions: read, write, move, delete, admin |
+| `[/]` → `/srv/storage`, `accs: rwmda: ${redmiUser}` | The whole storage for your account: read, write, move, delete, admin |
+| `[/guest]` → `/srv/storage/guest`, `accs: rwmd: *` | A folder for **anyone without a password** (`*`): read, upload, move, delete. Everyone shares it, so guests can see and delete each other's files there. No access to the rest of the storage |
+| `flags: vmaxb: 10g` | Caps the guest folder at 10 GiB **in total** (copyparty's volume size limit), not per person |
 | `User`/`Group = "storage"`, `UMask = "0077"` | Shared account, private files |
 | `StateDirectory = "copyparty"`, `StateDirectoryMode = "0700"` | systemd creates `/var/lib/copyparty` owned by `storage` |
 | `environment.XDG_CONFIG_HOME = "/var/lib/copyparty"` | copyparty refuses to enable share links without a private writable config location (`untrusted emergency-fallback location`). A system user has no home folder |
 | `Restart = "on-failure"` | Restart after crashes |
+| `restartTriggers = [ config.environment.etc."copyparty.conf".source ]` | Restarts copyparty when `copyparty.conf` changes. Without it, a deploy that only changes the config file leaves the old config running, because the service unit itself didn't change |
 
-### filebrowser.nix
+### quantum.nix
+
+FileBrowser Quantum 1.5.2 (`pkgs.filebrowser-quantum`), a modernized FileBrowser fork. Its config is generated from a Nix attribute set with `pkgs.formats.yaml`.
 
 | Setting | Why |
 |---|---|
-| `services.filebrowser.enable = true` | nixpkgs' FileBrowser module (2.63) |
-| `user`/`group = "storage"` | Same account as copyparty |
-| `settings.address = "0.0.0.0"` | Listen on the network. The module's default is `localhost` |
-| `settings.port = 8080` | Web UI port |
-| `settings.root = "/srv/storage"` | The shared folder. The module creates it (`0700`, `storage`) |
+| `server.port = 8080`, `server.listen = "0.0.0.0"` | Web UI on the network. Moves to `127.0.0.1` with proxy login once Cloudflare Tunnel + Access is set up |
+| `server.database`, `server.cacheDir` | Under `/var/lib/filebrowser-quantum` and `/var/cache/filebrowser-quantum` (systemd `StateDirectory`/`CacheDirectory`, mode `0700`) |
+| `server.sources = [ { path = "/srv/storage"; name = "Files"; } ]` | The shared storage, including `guest` |
+| `auth.adminUsername = redmiUser` | The admin account is your username |
+| `EnvironmentFile = "-/var/lib/filebrowser-quantum/admin.env"` | Supplies `FILEBROWSER_ADMIN_PASSWORD`, so the password never enters the Nix store. Quantum reapplies it on every start. The leading `-` lets the service start before the file exists |
+| `User`/`Group = "storage"`, `UMask = "0077"`, `NoNewPrivileges = true` | Same account as copyparty, private files, no privilege escalation |
+
+In 1.5.2 the config layout differs from Quantum's current docs (which describe version 2): `server.database` is a plain path, and `adminUsername`/`adminPassword` sit directly under `auth`.
 
 ### health.nix
 
@@ -129,8 +138,8 @@ Storage (UFS)
 |---|---|---|
 | 22 | SSH (`ssh redmi-wifi`, or `ssh redmi` over USB with `adb forward tcp:2222 tcp:22`) | Alpine |
 | 2200 | SSH (`ssh redmi-nixos`) | this host |
-| 3923 | copyparty: `http://<phone IP>:3923` | this host |
-| 8080 | FileBrowser: `http://<phone IP>:8080` | this host |
+| 3923 (localhost only) | copyparty: `ssh -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923` on the PC | this host |
+| 8080 | FileBrowser Quantum: `http://<phone IP>:8080` | this host |
 
 Plain `http://` is unencrypted. Use it at home, or through Tailscale from outside.
 
@@ -139,10 +148,10 @@ Plain `http://` is unencrypted. Use it at home, or through Tailscale from outsid
 | File | Contents | Read with |
 |---|---|---|
 | `/var/lib/copyparty/accounts.conf` | copyparty password (`[accounts]` → `chicken: <password>`) | `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
-| `/var/lib/filebrowser/chicken.password` | FileBrowser password for `chicken` | `ssh redmi-nixos sudo cat /var/lib/filebrowser/chicken.password` |
-| `/var/lib/filebrowser/database.db` | FileBrowser users, settings, share links | (binary) |
+| `/var/lib/filebrowser-quantum/admin.env` | FileBrowser Quantum admin password (`FILEBROWSER_ADMIN_PASSWORD=…`) | `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
+| `/var/lib/filebrowser-quantum/database.db` | Quantum users, settings, share links | (binary) |
 
-How these were created, and how to recreate them: SETUP.md §10.7 (copyparty) and §10.8 (FileBrowser). The copyparty login form only asks for the password.
+How these were created, and how to recreate them: SETUP.md §10.7 (copyparty) and §10.8 (FileBrowser Quantum). The copyparty login form only asks for the password.
 
 ## Deploying changes
 
@@ -185,5 +194,6 @@ then, inside Alpine, `doas setup/nixos-bootstrap/nixos-install-root.sh <that pat
 | No user namespaces | Container started from a chroot (SETUP.md §9.6) | Nix sandbox off; browser and Flatpak-style sandboxes reduced |
 | No pids cgroup / resource limits | Android keeps cgroup controllers on v1 | `TasksMax`, `MemoryMax` etc. aren't enforced |
 | No GPU | Android's GPU driver (kgsl) isn't supported by stock Mesa | Software rendering only |
+| No per-user storage quotas in FileBrowser Quantum | "File space quotas" is still in progress upstream (its feature table marks it 🚧) | Size limits come from copyparty instead (the 10 GiB `/guest` folder) |
 | No mobile data in headless mode | Android's telephony service is part of the framework that headless mode stops | Mobile data only with headless mode off (`rm /data/alpine/headless`), managed by Android |
 | CPU class | Snapdragon 685, roughly a Celeron N5100 / Pentium Silver N5000 | Fine for file serving and light services |

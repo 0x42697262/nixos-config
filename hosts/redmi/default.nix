@@ -10,7 +10,7 @@ in
   imports = [
     ./storage.nix
     ./copyparty.nix
-    ./filebrowser.nix
+    ./quantum.nix
     ./health.nix
   ];
 

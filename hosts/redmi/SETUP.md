@@ -554,9 +554,9 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | NixOS container start/stop/status | `doas rc-service nixos start` / `stop` / `status` (Alpine) |
 | NixOS console log | `doas tail /var/log/nixos-container.log` (Alpine) |
 | Deploy NixOS changes | `nixos-rebuild switch --flake ~/nixos-config#redmi --target-host redmi-nixos --build-host redmi-nixos --sudo` (PC) |
-| FileBrowser web UI | `http://<phone IP>:8080`, user `chicken`, password: `ssh redmi-nixos sudo cat /var/lib/filebrowser/chicken.password` |
-| copyparty web UI | `http://<phone IP>:3923`, password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
-| File services status | `systemctl status copyparty filebrowser` (NixOS) |
+| FileBrowser Quantum web UI | `http://<phone IP>:8080`, user `chicken`, password: `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
+| copyparty web UI | `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923`; password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
+| File services status | `systemctl status copyparty filebrowser-quantum` (NixOS) |
 | Battery and storage health | `ssh redmi-nixos phone-health` (PC); explained in `README.md` |
 | Battery state and cap log | `cat /sys/class/power_supply/battery/{capacity,status}; doas tail /var/log/battery-cap.log` (Alpine) |
 | Change the charge cap | Edit `/etc/conf.d/battery-cap`, then `doas rc-service battery-cap restart` (Alpine) |
@@ -575,7 +575,10 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | `apk`: `Failed to open apk database: Resource temporarily unavailable` | Another `apk` is running (for example in a second SSH session) | Wait for it to finish |
 | `ssh redmi-nixos 'X=1; …'`: `fish: Unsupported use of '='` | The NixOS login shell is fish (`myProfiles.server`) | `ssh redmi-nixos 'bash -s' < script.sh` |
 | `nixos-rebuild --flake .#redmi`: a new file in `hosts/redmi/` isn't picked up | Flakes only see files tracked by git | `git add hosts/redmi` |
-| FileBrowser: unknown `admin` account | Created on first start with a random password (in the journal) | Replace it with `chicken` (§10.8) |
+| copyparty: a changed `copyparty.conf` doesn't take effect after a deploy | Only the config file changed, not the service unit | `restartTriggers` in `copyparty.nix` (§10.7), or `sudo systemctl restart copyparty` |
+| FileBrowser Quantum won't start: `cannot unmarshal … Settings.Server` or `unknown field "adminPassword"` | Config written in the version-2 layout from the current docs; nixpkgs has 1.5.2 | Use the 1.5.2 layout (§10.8) |
+| copyparty: `connection refused` from another device | It listens on `127.0.0.1` only, by design | SSH tunnel (§10.7) |
+| A shell heredoc containing Markdown runs parts of it as commands | Inner `<<'EOF'` blocks end the outer heredoc early | Write such files with an editor or a different delimiter, never nested `EOF` |
 | `systemd-nspawn`: `Failed to open system bus: No such file or directory` | nspawn tries to register with the host's systemd over D-Bus | `--register=no --keep-unit` (§10.4) |
 | `systemd-nspawn`: `Failed to determine supported controllers` | `/sys/fs/cgroup` (cgroup v2) isn't visible in Alpine | Bind it in `alpine-mount` (§10.4) |
 | NixOS `degraded`, `systemd-machine-id-commit.service` failed | No `/etc/machine-id` in the container root, so a temporary one was mounted | The `nixos` service writes one (§10.4) |
@@ -1018,20 +1021,24 @@ GUI apps work through waypipe (§4.10) once `waypipe` is in `environment.systemP
 
 ### 10.7 File hosting with copyparty
 
-copyparty is a web file server: uploads from the browser that resume after dropped connections, share links, plus WebDAV/FTP/SFTP [46]. Files stay **plain files** in `/srv/storage`, so other tools (FileBrowser, rsync, Syncthing, backups) can use the same folder. nixpkgs has the package but no NixOS service, so `hosts/redmi/copyparty.nix` defines one.
+copyparty is a web file server: uploads from the browser that resume after dropped connections, share links, plus WebDAV/FTP/SFTP [46]. Files stay **plain files** in `/srv/storage`, so other tools (FileBrowser Quantum, rsync, Syncthing, backups) can use the same folder. nixpkgs has the package but no NixOS service, so `hosts/redmi/copyparty.nix` defines one.
 
-Both file services (copyparty and FileBrowser, §10.8) run as one shared system account, `storage` (`hosts/redmi/storage.nix`), which owns `/srv/storage`. That's needed because FileBrowser's NixOS service locks its folder to its own user (mode `0700`).
+Both file services (copyparty and FileBrowser Quantum, §10.8) run as one shared system account, `storage` (`hosts/redmi/storage.nix`), which owns `/srv/storage` and `/srv/storage/guest` (created by `systemd.tmpfiles.rules`, mode `0700`).
 
 | Part of `copyparty.nix` | Why |
 |---|---|
 | `User = "storage"`, `Group = "storage"`, `UMask = "0077"` | Runs as the shared account, not root. New files are private to it |
-| `/etc/copyparty.conf`: `p: 3923`, `e2dsa`, `hist: /var/lib/copyparty/hist`, `shr: /shr` | Port; file index (search, dedup, resumable uploads) kept **outside** the files; share links under `/shr/` |
+| `i: 127.0.0.1`, `p: 3923` | Listens **only on localhost**. Nothing on the network reaches copyparty directly: access goes through an SSH tunnel (below), and later through Cloudflare Tunnel + Access |
+| `e2dsa`, `hist: /var/lib/copyparty/hist`, `shr: /shr` | File index (search, dedup, resumable uploads) kept **outside** the files; share links under `/shr/` |
 | `% /var/lib/copyparty/accounts.conf` | Accounts come from a file that isn't in the world-readable Nix store |
-| `[/]` → `/srv/storage`, `rwmda: chicken` | The share and its permissions: read, write, move, delete, admin |
+| `[/]` → `/srv/storage`, `rwmda: ${redmiUser}` | The whole storage for your account: read, write, move, delete, admin |
+| `[/guest]` → `/srv/storage/guest`, `rwmd: *` | A folder for **anyone without a password** (`*` = everyone): read, upload, move, delete. Guests share it and can delete each other's files. No access to the rest |
+| `flags: vmaxb: 10g` | Caps the guest folder at **10 GiB in total** (copyparty's volume size limit; `vmaxn` would cap the file count) |
 | `StateDirectory = "copyparty"`, mode `0700` | Creates `/var/lib/copyparty` for the index and runtime state |
 | `environment.XDG_CONFIG_HOME = "/var/lib/copyparty"` | Without it: `Cannot enable shares because runtime config is currently being stored in an untrusted emergency-fallback location`. A system user has no home folder for that state |
+| `restartTriggers = [ config.environment.etc."copyparty.conf".source ]` | Restarts copyparty when `copyparty.conf` changes. Without it, a deploy that only changed the config file kept running the old config |
 
-After the first deploy, create the login (random password, stored only on the phone). PC:
+After the first deploy, create your login (random password, stored only on the phone). PC:
 
 ```
 $ ssh redmi-nixos 'bash -s' <<'EOF'
@@ -1043,44 +1050,53 @@ EOF
 $ ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf
 ```
 
-Then open `http://<phone IP>:3923`. The login form has **only a password field**: copyparty identifies the account by its password. Tested from the PC over Wi-Fi: upload `201`, download OK, wrong password `403`, delete `200`.
+Then, from the PC, open an SSH tunnel and use copyparty at `http://localhost:3923`:
+
+```
+$ ssh -N -L 3923:localhost:3923 redmi-nixos
+```
+
+- `-L 3923:localhost:3923` forwards the PC's port 3923 to port 3923 **on the phone's localhost**, through SSH. Your SSH key is the login for the tunnel; `-N` runs no remote command.
+- The login form has **only a password field**: copyparty identifies the account by its password. Without logging in you're a guest and only see `/guest`.
+
+Tested from the PC: copyparty from Wi-Fi refused (localhost only). Through the tunnel: guest upload to `/guest` `201`, guest read OK, guest delete `200`; guest upload to `/` `401` and listing a private folder `403`; `chicken` listing `/pics` `200`.
 
 > **Note:** The first `nixos-rebuild` with copyparty took about 8 minutes: some Python dependencies were built on the phone. Later rebuilds take seconds.
 
-> **Warning:** Plain `http://` sends your password and files unencrypted over the network. copyparty also created its own self-signed certificate (HTTPS works, with a browser warning). Outside your home network, use Tailscale or a proper certificate.
+### 10.8 File browsing with FileBrowser Quantum
 
-### 10.8 File browsing with FileBrowser
+FileBrowser Quantum is a modernized fork of FileBrowser: a dark card-style file view with sizes and thumbnails, indexed search, drag-and-drop and chunked uploads (10 MB pieces), share links, TOTP two-factor login, WebDAV, and a `proxy` login method that trusts a header from a reverse proxy [49]. nixpkgs has version 1.5.2 (`pkgs.filebrowser-quantum`) but no NixOS service, so `hosts/redmi/quantum.nix` defines one. It serves the same `/srv/storage` as copyparty.
 
-FileBrowser is a clean web file manager: folders, drag-and-drop uploads, previews, share links with password and expiry, multiple users [49]. It serves the same `/srv/storage` as copyparty. `hosts/redmi/filebrowser.nix`:
-
-| Setting | Why |
+| Part of `quantum.nix` | Why |
 |---|---|
-| `services.filebrowser.enable` | NixOS's FileBrowser service (version 2.63 in this nixpkgs) |
-| `user = "storage"`, `group = "storage"` | The shared account, so copyparty and FileBrowser see the same files |
-| `settings.address = "0.0.0.0"`, `settings.port = 8080` | Reachable from the network (the default is `localhost` only) |
-| `settings.root = "/srv/storage"` | The shared storage folder. The service creates it with mode `0700` for `storage` |
+| `settings` → `pkgs.formats.yaml` | The config file is generated from a Nix attribute set |
+| `server.port = 8080`, `server.listen = "0.0.0.0"` | Web UI on the network for now. Moves to `127.0.0.1` with the `proxy` login once Cloudflare Tunnel + Access is set up |
+| `server.database`, `server.cacheDir` | Under `/var/lib/filebrowser-quantum` and `/var/cache/filebrowser-quantum` (`StateDirectory`/`CacheDirectory`, mode `0700`) |
+| `server.sources = [ { path = "/srv/storage"; name = "Files"; } ]` | The shared storage, including `guest` |
+| `auth.adminUsername = redmiUser` | The admin account is your username |
+| `EnvironmentFile = "-/var/lib/filebrowser-quantum/admin.env"` | Supplies `FILEBROWSER_ADMIN_PASSWORD`, so the password never enters the Nix store. Quantum reapplies it on every start (log: `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable`). The `-` lets the service start before the file exists |
+| `User`/`Group = "storage"`, `UMask = "0077"`, `NoNewPrivileges = true` | Shared account, private files, no privilege escalation |
 
-On first start FileBrowser creates an `admin` account with a random password (printed in its journal). Replace it with your own account, random password stored only on the phone. PC:
+> **Note:** Quantum's current documentation describes version 2. In 1.5.2, `server.database` is a plain path (not a `database:` block), and `adminUsername`/`adminPassword` sit directly under `auth`. With the version-2 layout, 1.5.2 refuses to start (`cannot unmarshal map[string]interface {} into Go struct field Settings.Server`, `unknown field "adminPassword"`).
+
+After the first deploy, create the admin password file (random, stored only on the phone). PC:
 
 ```
 $ ssh redmi-nixos 'bash -s' <<'EOF'
-FB=$(systemctl show -p ExecStart filebrowser | grep -oE '/nix/store/[^ ;]+/bin/filebrowser' | head -1)
-DB=/var/lib/filebrowser/database.db
-sudo systemctl stop filebrowser
+F=/var/lib/filebrowser-quantum/admin.env
 PW=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | cut -c1-24)
-sudo -u storage "$FB" users add chicken "$PW" --perm.admin -d $DB
-printf '%s\n' "$PW" | sudo tee /var/lib/filebrowser/chicken.password >/dev/null; unset PW
-sudo chmod 0600 /var/lib/filebrowser/chicken.password
-sudo -u storage "$FB" users rm admin -d $DB
-sudo systemctl start filebrowser
+printf 'FILEBROWSER_ADMIN_PASSWORD=%s\n' "$PW" | sudo tee $F >/dev/null; unset PW
+sudo chown storage:storage $F; sudo chmod 0600 $F
+sudo systemctl restart filebrowser-quantum
 EOF
-$ ssh redmi-nixos sudo cat /var/lib/filebrowser/chicken.password
+$ ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env
 ```
 
-- The `filebrowser` command edits the database directly, which only works while the service is stopped (the database is locked while it runs).
-- `sudo -u storage` keeps the database owned by the service account.
+Then open `http://<phone IP>:8080` and log in as `chicken`. Tested from the PC over Wi-Fi with the login API (`POST /api/auth/login?username=chicken` with an `X-Password` header): correct password `200`, wrong password `401`, the default `admin`/`admin` `401`.
 
-Then open `http://<phone IP>:8080` and log in as `chicken`. Tested from the PC over Wi-Fi: login OK, wrong password `403`, upload `200`, the uploaded file readable **through copyparty** (one shared folder), delete `204`.
+> **Warning:** Plain `http://` sends passwords and files unencrypted over the network. Use it at home only, until Cloudflare Tunnel + Access is in place.
+
+> **Note:** Quantum has **no per-user storage quotas** yet (its feature table lists "file space quotas" as in progress). The 10 GiB guest limit comes from copyparty (§10.7).
 
 ### 10.9 What can't run here: PostgreSQL
 
@@ -1136,6 +1152,6 @@ PostgreSQL needs a small amount of System V shared memory, and `CONFIG_SYSVIPC` 
 46. copyparty. <https://github.com/9001/copyparty>
 47. Nix manual: SSH store (`ssh-ng://`) <https://nix.dev/manual/nix/stable/store/types/experimental-ssh-store>; `nix build --eval-store` <https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-build.html>
 48. `nixos-rebuild(8)` (`--target-host`, `--build-host`, `--sudo`), at the pinned nixpkgs revision. <https://github.com/NixOS/nixpkgs/blob/1d060086d60cb76a40cf37109f979d88a5bd6396/pkgs/by-name/ni/nixos-rebuild-ng/nixos-rebuild.8.scd>
-49. FileBrowser. <https://github.com/filebrowser/filebrowser>
+49. FileBrowser Quantum. <https://github.com/gtsteffaniak/filebrowser>
 
 Further reading on the Alpine wiki (blocks automated access, so these weren't machine-verified; open them in a browser): *Alpine Linux in a chroot*, *OpenRC*, *Alpine Package Keeper*, *Doas*, *OpenSSH*, *Setting the timezone*, all under <https://wiki.alpinelinux.org/>.
