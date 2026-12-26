@@ -11,6 +11,7 @@ in
     ./storage.nix
     ./copyparty.nix
     ./quantum.nix
+    ./cloudflared.nix
     ./health.nix
   ];
 

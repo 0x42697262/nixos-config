@@ -554,9 +554,10 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | NixOS container start/stop/status | `doas rc-service nixos start` / `stop` / `status` (Alpine) |
 | NixOS console log | `doas tail /var/log/nixos-container.log` (Alpine) |
 | Deploy NixOS changes | `nixos-rebuild switch --flake ~/nixos-config#redmi --target-host redmi-nixos --build-host redmi-nixos --sudo` (PC) |
-| FileBrowser Quantum web UI | `http://<phone IP>:8080`, user `chicken`, password: `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
-| copyparty web UI | `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923`; password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
-| File services status | `systemctl status copyparty filebrowser-quantum` (NixOS) |
+| FileBrowser Quantum web UI | `https://files.<domain>` (email code). Fallback: `ssh -N -L 8080:localhost:8080 redmi-nixos`, then `http://localhost:8080`, user `chicken`, password: `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
+| copyparty web UI | `https://cp.<domain>` (email code), or `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923`; password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
+| Give someone Quantum folders | `ssh redmi-nixos sudo quantum-grant <email>` (after their first login), `--admin` for full access |
+| File services status | `systemctl status copyparty filebrowser-quantum cloudflared-tunnel` (NixOS) |
 | Battery and storage health | `ssh redmi-nixos phone-health` (PC); explained in `README.md` |
 | Battery state and cap log | `cat /sys/class/power_supply/battery/{capacity,status}; doas tail /var/log/battery-cap.log` (Alpine) |
 | Change the charge cap | Edit `/etc/conf.d/battery-cap`, then `doas rc-service battery-cap restart` (Alpine) |
@@ -577,7 +578,13 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | `nixos-rebuild --flake .#redmi`: a new file in `hosts/redmi/` isn't picked up | Flakes only see files tracked by git | `git add hosts/redmi` |
 | copyparty: a changed `copyparty.conf` doesn't take effect after a deploy | Only the config file changed, not the service unit | `restartTriggers` in `copyparty.nix` (§10.7), or `sudo systemctl restart copyparty` |
 | FileBrowser Quantum won't start: `cannot unmarshal … Settings.Server` or `unknown field "adminPassword"` | Config written in the version-2 layout from the current docs; nixpkgs has 1.5.2 | Use the 1.5.2 layout (§10.8) |
-| copyparty: `connection refused` from another device | It listens on `127.0.0.1` only, by design | SSH tunnel (§10.7) |
+| copyparty or Quantum: `connection refused` from another device | Both listen on `127.0.0.1` only, by design | Cloudflare hostname (§10.9) or SSH tunnel (§10.7) |
+| `cloudflared-tunnel`: `243/CREDENTIALS`, `Failed to set up credentials: Permission denied` | `LoadCredential=` needs a private mount the container doesn't allow | Token file owned by the `cloudflared` account (§10.9) |
+| Quantum: a source is missing for an existing account after a rename | Renamed or removed sources are dropped from existing accounts | Grant it again (§10.8) |
+| Quantum: a new family member sees no folders | Deny by default | `sudo quantum-grant <email>` or User Management (§10.8) |
+| Quantum: saving a user fails with `scope folder does not exist` | `Personal` needs `/srv/storage/users/<email>` first | Create the folder, or use `quantum-grant` (§10.8) |
+| Quantum: access is correct but the sidebar doesn't show a source | Sidebar links are a separate per-user list | Pencil icon next to **Links** (§10.8) |
+| copyparty log lines appear minutes late | Python buffers output to the journal | `PYTHONUNBUFFERED = "1"` (§10.7) |
 | A shell heredoc containing Markdown runs parts of it as commands | Inner `<<'EOF'` blocks end the outer heredoc early | Write such files with an editor or a different delimiter, never nested `EOF` |
 | `systemd-nspawn`: `Failed to open system bus: No such file or directory` | nspawn tries to register with the host's systemd over D-Bus | `--register=no --keep-unit` (§10.4) |
 | `systemd-nspawn`: `Failed to determine supported controllers` | `/sys/fs/cgroup` (cgroup v2) isn't visible in Alpine | Bind it in `alpine-mount` (§10.4) |
@@ -1023,18 +1030,20 @@ GUI apps work through waypipe (§4.10) once `waypipe` is in `environment.systemP
 
 copyparty is a web file server: uploads from the browser that resume after dropped connections, share links, plus WebDAV/FTP/SFTP [46]. Files stay **plain files** in `/srv/storage`, so other tools (FileBrowser Quantum, rsync, Syncthing, backups) can use the same folder. nixpkgs has the package but no NixOS service, so `hosts/redmi/copyparty.nix` defines one.
 
-Both file services (copyparty and FileBrowser Quantum, §10.8) run as one shared system account, `storage` (`hosts/redmi/storage.nix`), which owns `/srv/storage` and `/srv/storage/guest` (created by `systemd.tmpfiles.rules`, mode `0700`).
+Both file services (copyparty and FileBrowser Quantum, §10.8) run as one shared system account, `storage` (`hosts/redmi/storage.nix`), which owns `/srv/storage` and its folders `tmp`, `us` and `users` (created by `systemd.tmpfiles.rules`, mode `0700`).
 
 | Part of `copyparty.nix` | Why |
 |---|---|
 | `User = "storage"`, `Group = "storage"`, `UMask = "0077"` | Runs as the shared account, not root. New files are private to it |
-| `i: 127.0.0.1`, `p: 3923` | Listens **only on localhost**. Nothing on the network reaches copyparty directly: access goes through an SSH tunnel (below), and later through Cloudflare Tunnel + Access |
+| `i: 127.0.0.1`, `p: 3923` | Listens **only on localhost**. Nothing on the network reaches copyparty directly: access goes through an SSH tunnel (below) or Cloudflare Tunnel + Access (§10.9) |
+| `xff-hdr: cf-connecting-ip`, `xff-src: 127.0.0.1/32`, `rproxy: 1` | Logs the real visitor IP from Cloudflare's header, trusted only from `cloudflared` on localhost (§10.9) [46] |
 | `e2dsa`, `hist: /var/lib/copyparty/hist`, `shr: /shr` | File index (search, dedup, resumable uploads) kept **outside** the files; share links under `/shr/` |
 | `% /var/lib/copyparty/accounts.conf` | Accounts come from a file that isn't in the world-readable Nix store |
 | `[/]` → `/srv/storage`, `rwmda: ${redmiUser}` | The whole storage for your account: read, write, move, delete, admin |
-| `[/guest]` → `/srv/storage/guest`, `rwmd: *` | A folder for **anyone without a password** (`*` = everyone): read, upload, move, delete. Guests share it and can delete each other's files. No access to the rest |
-| `flags: vmaxb: 10g` | Caps the guest folder at **10 GiB in total** (copyparty's volume size limit; `vmaxn` would cap the file count) |
+| `[/tmp]` → `/srv/storage/tmp`, `rwmd: *` | A scratch folder for **anyone without a copyparty password** (`*` = everyone): read, upload, move, delete. Shared and chaotic by design, like `/tmp`: anyone can delete anyone's files there. No access to the rest |
+| `flags: vmaxb: 10g` | Caps `/tmp` at **10 GiB in total** (copyparty's volume size limit; `vmaxn` would cap the file count) |
 | `StateDirectory = "copyparty"`, mode `0700` | Creates `/var/lib/copyparty` for the index and runtime state |
+| `environment.PYTHONUNBUFFERED = "1"` | Python buffers its output when it isn't writing to a terminal, so copyparty's log lines reached the journal minutes late, in batches |
 | `environment.XDG_CONFIG_HOME = "/var/lib/copyparty"` | Without it: `Cannot enable shares because runtime config is currently being stored in an untrusted emergency-fallback location`. A system user has no home folder for that state |
 | `restartTriggers = [ config.environment.etc."copyparty.conf".source ]` | Restarts copyparty when `copyparty.conf` changes. Without it, a deploy that only changed the config file kept running the old config |
 
@@ -1057,24 +1066,35 @@ $ ssh -N -L 3923:localhost:3923 redmi-nixos
 ```
 
 - `-L 3923:localhost:3923` forwards the PC's port 3923 to port 3923 **on the phone's localhost**, through SSH. Your SSH key is the login for the tunnel; `-N` runs no remote command.
-- The login form has **only a password field**: copyparty identifies the account by its password. Without logging in you're a guest and only see `/guest`.
+- The login form has **only a password field**: copyparty identifies the account by its password. Without logging in you're a guest and only see `/tmp`.
 
-Tested from the PC: copyparty from Wi-Fi refused (localhost only). Through the tunnel: guest upload to `/guest` `201`, guest read OK, guest delete `200`; guest upload to `/` `401` and listing a private folder `403`; `chicken` listing `/pics` `200`.
+Tested from the PC: copyparty from Wi-Fi refused (localhost only). Through the tunnel: guest upload to `/tmp` `201`, guest read OK, guest delete `200`; guest upload to `/` `401` and listing a private folder `403`; `chicken` listing a private folder `200`.
 
 > **Note:** The first `nixos-rebuild` with copyparty took about 8 minutes: some Python dependencies were built on the phone. Later rebuilds take seconds.
 
 ### 10.8 File browsing with FileBrowser Quantum
 
-FileBrowser Quantum is a modernized fork of FileBrowser: a dark card-style file view with sizes and thumbnails, indexed search, drag-and-drop and chunked uploads (10 MB pieces), share links, TOTP two-factor login, WebDAV, and a `proxy` login method that trusts a header from a reverse proxy [49]. nixpkgs has version 1.5.2 (`pkgs.filebrowser-quantum`) but no NixOS service, so `hosts/redmi/quantum.nix` defines one. It serves the same `/srv/storage` as copyparty.
+FileBrowser Quantum is a modernized fork of FileBrowser: a dark card-style file view with sizes and thumbnails, indexed search, drag-and-drop and chunked uploads (10 MB pieces), share links, TOTP two-factor login, WebDAV, and a `proxy` login method that trusts a header from a reverse proxy [49]. nixpkgs has version 1.5.2 (`pkgs.filebrowser-quantum`) but no NixOS service, so `hosts/redmi/quantum.nix` defines one.
+
+It has 2 ways in:
+- **Through Cloudflare (§10.9):** Cloudflare Access verifies the visitor's email and passes it in the `Cf-Access-Authenticated-User-Email` header. Quantum's `proxy` login uses that email as the username and creates the account on the first visit, with **no folders** until you grant them (below). No second password.
+- **Through an SSH tunnel:** no header, so Quantum shows its password login. The `chicken` account is the fallback admin when Cloudflare is down.
 
 | Part of `quantum.nix` | Why |
 |---|---|
 | `settings` → `pkgs.formats.yaml` | The config file is generated from a Nix attribute set |
-| `server.port = 8080`, `server.listen = "0.0.0.0"` | Web UI on the network for now. Moves to `127.0.0.1` with the `proxy` login once Cloudflare Tunnel + Access is set up |
+| `server.port = 8080`, `server.listen = "127.0.0.1"` | **Localhost only.** Quantum's docs warn that it "blindly accepts the header value as username", so it must not be reachable from the network, where anyone could send the header |
 | `server.database`, `server.cacheDir` | Under `/var/lib/filebrowser-quantum` and `/var/cache/filebrowser-quantum` (`StateDirectory`/`CacheDirectory`, mode `0700`) |
-| `server.sources = [ { path = "/srv/storage"; name = "Files"; } ]` | The shared storage, including `guest` |
-| `auth.adminUsername = redmiUser` | The admin account is your username |
-| `EnvironmentFile = "-/var/lib/filebrowser-quantum/admin.env"` | Supplies `FILEBROWSER_ADMIN_PASSWORD`, so the password never enters the Nix store. Quantum reapplies it on every start (log: `Using admin password from FILEBROWSER_ADMIN_PASSWORD environment variable`). The `-` lets the service start before the file exists |
+| Source `Files` → `/srv/storage` | The whole storage, for admins |
+| Source `us` → `/srv/storage/us` | The shared folder for the people you grant |
+| Source `Personal` → `/srv/storage/users`, `createUserDir = true` | A private folder per granted person, `/srv/storage/users/<username>` |
+| `defaultEnabled = false` on all 3 sources | **Deny by default.** Anyone in your Access policy can create a Quantum account by visiting, e.g. a copyparty guest. Without a grant they see no folders (tested: `user has no access to source` for all 3) |
+| `auth.methods.proxy` → `header = "Cf-Access-Authenticated-User-Email"` | The email login (above) |
+| `auth.methods.password.enabled = true`, `auth.adminUsername = redmiUser` | The password login and its admin account |
+| `userDefaults.account.permissions` | Accounts may create, modify, delete, share and download in the folders they're granted. Quantum's default is download only. Directly under `userDefaults`, Quantum logs `migrating deprecated field 'permissions.delete'` |
+| `quantum-grant` | A command for granting folders (below) |
+| `EnvironmentFile = "-/var/lib/filebrowser-quantum/admin.env"` | Supplies `FILEBROWSER_ADMIN_PASSWORD`, so the password never enters the Nix store. Quantum reapplies it on every start. The `-` lets the service start before the file exists |
+| `restartTriggers = [ configFile ]` | Restarts Quantum when its config changes |
 | `User`/`Group = "storage"`, `UMask = "0077"`, `NoNewPrivileges = true` | Shared account, private files, no privilege escalation |
 
 > **Note:** Quantum's current documentation describes version 2. In 1.5.2, `server.database` is a plain path (not a `database:` block), and `adminUsername`/`adminPassword` sit directly under `auth`. With the version-2 layout, 1.5.2 refuses to start (`cannot unmarshal map[string]interface {} into Go struct field Settings.Server`, `unknown field "adminPassword"`).
@@ -1092,13 +1112,120 @@ EOF
 $ ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env
 ```
 
-Then open `http://<phone IP>:8080` and log in as `chicken`. Tested from the PC over Wi-Fi with the login API (`POST /api/auth/login?username=chicken` with an `X-Password` header): correct password `200`, wrong password `401`, the default `admin`/`admin` `401`.
+Then log in as `chicken` through an SSH tunnel: `ssh -N -L 8080:localhost:8080 redmi-nixos`, then `http://localhost:8080`.
 
-> **Warning:** Plain `http://` sends passwords and files unencrypted over the network. Use it at home only, until Cloudflare Tunnel + Access is in place.
+#### Granting folders
 
-> **Note:** Quantum has **no per-user storage quotas** yet (its feature table lists "file space quotas" as in progress). The 10 GiB guest limit comes from copyparty (§10.7).
+A new account has no folders. After the person logged in once through Cloudflare, grant them in one of 2 ways:
 
-### 10.9 What can't run here: PostgreSQL
+**With the command (phone):**
+
+```
+$ ssh redmi-nixos sudo quantum-grant mom@example.com
+mom@example.com: us, Personal
+$ ssh redmi-nixos sudo quantum-grant you@example.com --admin
+you@example.com: Files, us, Personal, admin
+```
+
+It creates `/srv/storage/users/<email>`, then sets the account's sources and sidebar links through Quantum's API, logged in as `chicken` with the password from `admin.env` (hence `sudo`). Errors: `no account named … yet` (they haven't logged in), `invalid username` (`/` or a leading `.`), `run with sudo`.
+
+**In the website (as an admin):**
+
+1. **Files** → **users** → **New folder**, named exactly their email. Quantum refuses `Personal` until it exists: `MakeUserDirs: scope folder does not exist`.
+2. Gear → **User Management** → pencil on their row → **+** → `us`, scope `/`; **+** → `Personal`, scope `/<their email>`. For an admin also **+** → `Files`, scope `/`, and **Administrator** on. **Save**.
+3. They add the sources to their sidebar: pencil next to **Links**. The editor doesn't set sidebar links; without them the folders are accessible but have no shortcut.
+
+The same page removes access: trash icon on a source row, or **DELETE** for the whole account.
+
+Only the account named `adminUsername` (`chicken`) becomes admin automatically. Make your own email account an admin once, with `--admin` or step 2. Emails stay in Quantum's database on the phone, not in git.
+
+> **Warning:** Renaming or removing a source in `quantum.nix` drops it from **existing** accounts (log: `source not found: /srv/storage/family (link name: Family)`). Grant it again.
+
+Tested: a new account got `user has no access to source` for `Files`, `us` and `Personal`; after `quantum-grant`, `us` and `Personal` `200` and `Files` still refused; `../` paths `404`. Quantum refused from Wi-Fi; `chicken` password login `200`.
+
+> **Note:** Quantum has **no per-user storage quotas** yet (its feature table lists "file space quotas" as in progress). The 10 GiB `/tmp` limit comes from copyparty (§10.7).
+
+### 10.9 Public access with Cloudflare Tunnel and Access
+
+**Cloudflare Tunnel** connects the phone to Cloudflare with an **outgoing** connection, so no router port is opened and the phone's IP stays hidden [50]. **Cloudflare Access** puts a login page in front of each hostname: only emails in your policy get a one-time code, and every other request is stopped at Cloudflare, before it reaches the phone [52][53].
+
+```
+browser ── https://files.<domain> ── Access app "redmi files" (family)          ── tunnel ── cloudflared ── localhost:8080 (Quantum)
+browser ── https://cp.<domain>    ── Access app "redmi guest" (family + guests) ── tunnel ── cloudflared ── localhost:3923 (copyparty)
+```
+
+#### Step 1: the tunnel (Cloudflare dashboard)
+
+1. **Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared**, and name it (e.g. `redmi`) [50].
+2. Copy the **token** from the install command it shows (the long string starting with `ey`). It's a secret: it lets anyone run your tunnel.
+3. **Public hostnames** (newer dashboards: **Published application routes**): `files.<domain>` → `http://localhost:8080`, and `cp.<domain>` → `http://localhost:3923`.
+
+> **Note:** Removing a public hostname from the tunnel makes that subdomain return `530` (no route). Add it back the same way. If the dashboard reports an existing DNS record, delete the old CNAME (`<tunnel-id>.cfargotunnel.com`) under **DNS → Records** and save again.
+
+#### Step 2: Access (Cloudflare dashboard), before testing the hostnames
+
+Create **2 Access applications**, one per hostname, so guests can reach copyparty without ever being able to log in to Quantum. With 1 application for both hostnames, adding a guest's email would also let them into Quantum.
+
+**Zero Trust → Access controls → Applications → Add an application → Self-hosted and private → Public DNS** [52], twice:
+
+| Field | `redmi files` | `redmi guest` |
+|---|---|---|
+| Destinations | `files.<domain>` (Quantum) | `cp.<domain>` (copyparty) |
+| Policies | `family`: Action **Allow**, Include → **Emails** → yours and your family's | `family` (pick it under **Add current policies**) and `guests`: **Allow**, Include → **Emails** → the guests' emails |
+| Authentication | Only **One-time PIN**, with **Apply instant authentication** on | Same |
+
+- **Policies are reusable:** create `family` once and attach it to both applications.
+- **Apply instant authentication** skips the "choose a login method" screen. It only works with exactly 1 login method selected, so turn off "Accept all available identity providers" first.
+- **Adding a guest later:** add their email to `guests`. They get a code for copyparty only, and there they can use `/tmp` only (§10.7).
+- **Moving a hostname between applications:** stop the service first (`sudo systemctl stop copyparty`). In between it isn't covered by any application, so it would be reachable without a login.
+
+With One-time PIN, Cloudflare only sends a code to emails allowed by the policy; the page says "A code has been emailed to you" either way, so nobody can test which emails are allowed [53]. A code expires after 10 minutes and works once.
+
+#### Step 3: the token on the phone
+
+Put the token in `/var/lib/cloudflared/token`: one line, nothing else (a trailing newline is fine), mode `0600`. PC:
+
+```
+$ ssh redmi-nixos 'sudo install -d -m 0700 /var/lib/cloudflared'
+$ ssh redmi-nixos 'sudo tee /var/lib/cloudflared/token >/dev/null && sudo chmod 0600 /var/lib/cloudflared/token'
+```
+
+The second command waits for input: paste the token, press **Enter**, then **Ctrl+D**. It goes straight into the file, not into your shell history.
+
+#### Step 4: the service
+
+`hosts/redmi/cloudflared.nix`:
+
+| Setting | Why |
+|---|---|
+| `cloudflared tunnel --no-autoupdate run --token-file /var/lib/cloudflared/token` | Runs the dashboard-managed tunnel. `--token-file` reads the token from a file, so it isn't in the Nix store or the process list [51]. Updates come from nixpkgs, not cloudflared itself |
+| `users.users.cloudflared`, `User`/`Group = "cloudflared"` | Its own account, not root |
+| `StateDirectory = "cloudflared"`, mode `0700` | `/var/lib/cloudflared`, owned by `cloudflared` |
+| `unitConfig.ConditionPathExists` | Skips the service until the token exists, instead of failing |
+| `Restart = "always"`, `RestartSec = 5` | Reconnects after Wi-Fi drops |
+
+After the deploy, give the token to the service's account and restart it:
+
+```
+$ ssh redmi-nixos 'sudo chown -R cloudflared:cloudflared /var/lib/cloudflared && sudo systemctl restart cloudflared-tunnel'
+$ ssh redmi-nixos 'sudo journalctl -u cloudflared-tunnel -n 30 --no-pager | grep Registered'
+```
+
+Expected: 4 lines like `INF Registered tunnel connection connIndex=0 … protocol=quic`. A few `Failed to fetch features … i/o timeout` errors right after start are harmless (DNS not ready yet).
+
+> **Note:** The usual systemd way to pass secrets, `LoadCredential=`, fails in this container: `Failed to set up credentials: Permission denied` (status `243/CREDENTIALS`). It needs a private mount, which the container doesn't allow. That's why the token file is owned by the service account instead.
+
+#### Results
+
+Tested:
+- Both hostnames without logging in: `302` to the Cloudflare login page, uploads included. The login redirects carry different application ids (`kid=…`), so each hostname has its own policy.
+- An email not in the policy never received a code.
+- After logging in, Quantum opened directly, as the email account.
+- **Header spoofing:** a logged-in request with a fake `Cf-Access-Authenticated-User-Email: spoof-test@example.com` was still logged in as the real email, and no `spoof-test` account was created. Cloudflare sets that header itself from the verified login [54].
+
+copyparty sees every request as coming from `127.0.0.1` (from `cloudflared`). `xff-hdr: cf-connecting-ip` and `rproxy: 1` make it log the real visitor IP from Cloudflare's header, trusted only from `xff-src: 127.0.0.1/32` [46]. Tested: a request with `cf-connecting-ip: 203.0.113.7` was logged as `203.0.113.7`, one without it as `127.0.0.1`.
+
+### 10.10 What can't run here: PostgreSQL
 
 PostgreSQL needs a small amount of System V shared memory, and `CONFIG_SYSVIPC` is one of the 3 options that break Xiaomi's drivers (§9.5). So anything that **requires** PostgreSQL won't run: GitLab, Immich. Choose software that works with SQLite or MariaDB instead, for example **Forgejo** (`services.forgejo`, `database.type = "sqlite3"`) as a Git server.
 
@@ -1153,5 +1280,10 @@ PostgreSQL needs a small amount of System V shared memory, and `CONFIG_SYSVIPC` 
 47. Nix manual: SSH store (`ssh-ng://`) <https://nix.dev/manual/nix/stable/store/types/experimental-ssh-store>; `nix build --eval-store` <https://nix.dev/manual/nix/stable/command-ref/new-cli/nix3-build.html>
 48. `nixos-rebuild(8)` (`--target-host`, `--build-host`, `--sudo`), at the pinned nixpkgs revision. <https://github.com/NixOS/nixpkgs/blob/1d060086d60cb76a40cf37109f979d88a5bd6396/pkgs/by-name/ni/nixos-rebuild-ng/nixos-rebuild.8.scd>
 49. FileBrowser Quantum. <https://github.com/gtsteffaniak/filebrowser>
+50. Cloudflare: Create a tunnel (dashboard). <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/>
+51. Cloudflare: Tunnel run parameters (`--token-file`). <https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/>
+52. Cloudflare: Publish a self-hosted application to the Internet. <https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/>
+53. Cloudflare: One-time PIN login. <https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/>
+54. Cloudflare: Create custom headers for Cloudflare Access-protected origins with Workers (shows the `Cf-Access-Authenticated-User-Email` header). <https://developers.cloudflare.com/cloudflare-one/tutorials/access-workers/>
 
 Further reading on the Alpine wiki (blocks automated access, so these weren't machine-verified; open them in a browser): *Alpine Linux in a chroot*, *OpenRC*, *Alpine Package Keeper*, *Doas*, *OpenSSH*, *Setting the timezone*, all under <https://wiki.alpinelinux.org/>.

@@ -8,6 +8,8 @@
 
   systemd.tmpfiles.rules = [
     "d /srv/storage 0700 storage storage -"
-    "d /srv/storage/guest 0700 storage storage -"
+    "d /srv/storage/tmp 0700 storage storage -"
+    "d /srv/storage/us 0700 storage storage -"
+    "d /srv/storage/users 0700 storage storage -"
   ];
 }

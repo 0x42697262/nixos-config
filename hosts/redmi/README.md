@@ -9,7 +9,7 @@ The full build and rescue guide, from regaining access to the phone up to this c
 ```
 Android kernel (custom build, SETUP.md §9) ── Android init + vendor services + adbd + Magisk
   └─ Alpine Linux chroot: OpenRC, sshd :22, Wi-Fi in headless mode, battery cap, nix-daemon
-       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty 127.0.0.1:3923, FileBrowser Quantum :8080
+       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty 127.0.0.1:3923, FileBrowser Quantum 127.0.0.1:8080, cloudflared
 ```
 
 - **Android stays.** Its kernel, init and vendor services drive the hardware (Wi-Fi firmware, storage encryption, charging). In headless mode its app layer is stopped (SETUP.md §4.9).
@@ -21,9 +21,10 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 | File | Contents |
 |---|---|
 | `default.nix` | Container basics, SSH, user, Nix settings |
-| `storage.nix` | The `storage` system account and the shared folders `/srv/storage` and `/srv/storage/guest` |
+| `storage.nix` | The `storage` system account and the folders under `/srv/storage` |
 | `copyparty.nix` | copyparty file server (systemd service written here; nixpkgs has no module) |
 | `quantum.nix` | FileBrowser Quantum web file manager (systemd service written here; nixpkgs has the package but no module) |
+| `cloudflared.nix` | Cloudflare Tunnel: the public, Access-protected way in |
 | `health.nix` | The `phone-health` command: battery and storage health report |
 | `SETUP.md` | ArchWiki-style guide for the whole phone |
 | `setup/` | Scripts and config files used by SETUP.md (Alpine, kernel build, NixOS bootstrap) |
@@ -42,7 +43,7 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 | `networking.hostName = "redmi"` | Container hostname (nspawn gives it its own UTS namespace) |
 | `networking.useDHCP = false` | Alpine's `udhcpc` (headless mode) or Android owns `wlan0`. NixOS must not run a DHCP client on the shared network |
 | `networking.firewall.enable = false` | The network namespace is shared with Android and Alpine. A NixOS firewall would rewrite the **phone's** iptables rules |
-| `myProfiles.zram.enable = false` | A container can't load the zram kernel module (same as `gitlab-runner`) |
+| `myProfiles.zram.enable = false` | Not needed and not possible here. Android already creates a 6 GiB zram swap (`/dev/block/zram0`, `lzo-rle`) at boot, and the container shares the kernel, so NixOS uses it (`free -h` shows it). The container also can't set up its own: `systemd-nspawn` mounts `/sys` read-only (`hot_add: Read-only file system`) and provides no `/dev/zram*` device |
 | `myProfiles.server.enable = true` | Same baseline as other servers: fish + tide, Neovim/Vim, git, tmux. Note: fish becomes the login shell, so POSIX scripts over SSH need `bash -s` |
 | `myProfiles.interactive.enable = true` | The full CLI toolset on top: lazygit, direnv, zellij, btop, fd, fzf, lsd, ripgrep, ncdu, lsof, curl, wget, unzip, and an SSH agent (`programs.ssh.startAgent`, a systemd user service). Overlaps with `server` (shell, editors, git, tmux) merge without conflict. Everything is in the ARM binary cache; only a small tmux helper (`utempter` wrapper) builds on the phone |
 | `services.openssh.ports = [ 2200 ]` | Port 22 belongs to Alpine's sshd. NixOS runs sshd on demand through `sshd.socket` |
@@ -59,40 +60,59 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 | Setting | Why |
 |---|---|
 | `users.users.storage` (system user) and `users.groups.storage` | One service account for copyparty and FileBrowser Quantum, so both see and write the same files |
-| `systemd.tmpfiles.rules`: `d /srv/storage 0700 storage storage`, `d /srv/storage/guest …` | Creates the shared folder and the guest folder, private to `storage` |
+| `systemd.tmpfiles.rules`: `d /srv/storage 0700 storage storage`, plus `tmp`, `us`, `users` | Creates the storage folder, the copyparty `/tmp` folder, Quantum's shared `us` folder and its per-person `users` folder, all private to `storage` |
 
 ### copyparty.nix
 
 | Setting | Why |
 |---|---|
-| `/etc/copyparty.conf` → `i: 127.0.0.1`, `p: 3923` | Listen **only on localhost**, port 3923. Nothing on the network reaches copyparty directly; access goes through an SSH tunnel now, and through Cloudflare Tunnel + Access later |
+| `/etc/copyparty.conf` → `i: 127.0.0.1`, `p: 3923` | Listen **only on localhost**, port 3923. Nothing on the network reaches copyparty directly; access goes through Cloudflare Tunnel + Access or an SSH tunnel |
+| `xff-hdr: cf-connecting-ip`, `xff-src: 127.0.0.1/32`, `rproxy: 1` | Log the real visitor IP from Cloudflare's `cf-connecting-ip` header, trusted only from `cloudflared` on localhost. The header holds exactly one address, hence `rproxy: 1` |
 | `e2dsa` | File index: search, dedup and resumable uploads |
 | `hist: /var/lib/copyparty/hist` | Keeps the index **out of** `/srv/storage`, so the files folder stays clean |
 | `shr: /shr` | Enables share links under `/shr/` |
 | `% /var/lib/copyparty/accounts.conf` | Accounts come from a file outside the world-readable Nix store |
 | `[/]` → `/srv/storage`, `accs: rwmda: ${redmiUser}` | The whole storage for your account: read, write, move, delete, admin |
-| `[/guest]` → `/srv/storage/guest`, `accs: rwmd: *` | A folder for **anyone without a password** (`*`): read, upload, move, delete. Everyone shares it, so guests can see and delete each other's files there. No access to the rest of the storage |
-| `flags: vmaxb: 10g` | Caps the guest folder at 10 GiB **in total** (copyparty's volume size limit), not per person |
+| `[/tmp]` → `/srv/storage/tmp`, `accs: rwmd: *` | A scratch folder for **anyone without a copyparty password** (`*`): read, upload, move, delete. Like `/tmp`, it's shared and chaotic by design: guests can delete each other's files. No access to the rest of the storage |
+| `flags: vmaxb: 10g` | Caps `/tmp` at 10 GiB **in total** (copyparty's volume size limit), not per person |
 | `User`/`Group = "storage"`, `UMask = "0077"` | Shared account, private files |
 | `StateDirectory = "copyparty"`, `StateDirectoryMode = "0700"` | systemd creates `/var/lib/copyparty` owned by `storage` |
+| `environment.PYTHONUNBUFFERED = "1"` | Log lines reach the journal immediately. Without it Python buffers them, and they showed up minutes late |
 | `environment.XDG_CONFIG_HOME = "/var/lib/copyparty"` | copyparty refuses to enable share links without a private writable config location (`untrusted emergency-fallback location`). A system user has no home folder |
 | `Restart = "on-failure"` | Restart after crashes |
 | `restartTriggers = [ config.environment.etc."copyparty.conf".source ]` | Restarts copyparty when `copyparty.conf` changes. Without it, a deploy that only changes the config file leaves the old config running, because the service unit itself didn't change |
 
 ### quantum.nix
 
-FileBrowser Quantum 1.5.2 (`pkgs.filebrowser-quantum`), a modernized FileBrowser fork. Its config is generated from a Nix attribute set with `pkgs.formats.yaml`.
+FileBrowser Quantum 1.5.2 (`pkgs.filebrowser-quantum`), a modernized FileBrowser fork. Its config is generated from a Nix attribute set with `pkgs.formats.yaml`. Through Cloudflare, it logs people in with the email Cloudflare Access verified; through an SSH tunnel, it shows its password login.
 
 | Setting | Why |
 |---|---|
-| `server.port = 8080`, `server.listen = "0.0.0.0"` | Web UI on the network. Moves to `127.0.0.1` with proxy login once Cloudflare Tunnel + Access is set up |
+| `server.port = 8080`, `server.listen = "127.0.0.1"` | Localhost only. The `proxy` login trusts a header blindly, so nothing on the network may reach Quantum directly |
 | `server.database`, `server.cacheDir` | Under `/var/lib/filebrowser-quantum` and `/var/cache/filebrowser-quantum` (systemd `StateDirectory`/`CacheDirectory`, mode `0700`) |
-| `server.sources = [ { path = "/srv/storage"; name = "Files"; } ]` | The shared storage, including `guest` |
-| `auth.adminUsername = redmiUser` | The admin account is your username |
+| Source `Files` (`/srv/storage`) | Everything. For admins only |
+| Source `us` (`/srv/storage/us`) | Shared folder for the people you grant |
+| Source `Personal` (`/srv/storage/users`), `config.createUserDir = true` | A private folder per granted person: `/srv/storage/users/<username>` |
+| `config.defaultEnabled = false` on **all** sources | **Deny by default:** a new account sees no folders until you grant them, so anyone who gets past Cloudflare Access but wasn't meant for Quantum sees nothing |
+| `auth.methods.proxy` with `header = "Cf-Access-Authenticated-User-Email"` | The email from Cloudflare Access becomes the username; the account is created on the first visit |
+| `auth.methods.password.enabled = true`, `auth.adminUsername = redmiUser` | Password login for `chicken`, the automatic admin and the fallback when Cloudflare is down |
+| `userDefaults.account.permissions` (`create`, `modify`, `delete`, `share`, `download`) | What accounts may do in the folders they're granted. Quantum's default is download only. `admin` stays off. (Directly under `userDefaults` is deprecated and logs a warning) |
+| `quantum-grant` (`pkgs.writeShellApplication`) | `sudo quantum-grant <email> [--admin]`: creates the person's `Personal` folder and grants `us` + `Personal` (with `--admin` also `Files` and admin), including sidebar links. Uses Quantum's API with the `chicken` password from `admin.env`. The account must exist, i.e. they logged in once |
 | `EnvironmentFile = "-/var/lib/filebrowser-quantum/admin.env"` | Supplies `FILEBROWSER_ADMIN_PASSWORD`, so the password never enters the Nix store. Quantum reapplies it on every start. The leading `-` lets the service start before the file exists |
+| `restartTriggers = [ configFile ]` | Restart when the generated config changes |
 | `User`/`Group = "storage"`, `UMask = "0077"`, `NoNewPrivileges = true` | Same account as copyparty, private files, no privilege escalation |
 
-In 1.5.2 the config layout differs from Quantum's current docs (which describe version 2): `server.database` is a plain path, and `adminUsername`/`adminPassword` sit directly under `auth`.
+In 1.5.2 the config layout differs from Quantum's current docs (which describe version 2): `server.database` is a plain path, and `adminUsername`/`adminPassword` sit directly under `auth`. Renaming a source drops it from existing accounts; re-add it in User management (SETUP.md §10.8).
+
+### cloudflared.nix
+
+| Setting | Why |
+|---|---|
+| `cloudflared tunnel --no-autoupdate run --token-file /var/lib/cloudflared/token` | Runs the tunnel created in the Cloudflare dashboard. The token stays in a file on the phone. Hostnames and their targets are configured in the dashboard, not here, so the domain stays out of git |
+| `users.users.cloudflared`, `User`/`Group = "cloudflared"`, `StateDirectory = "cloudflared"` | Its own account, owner of `/var/lib/cloudflared` |
+| `unitConfig.ConditionPathExists = "/var/lib/cloudflared/token"` | Skip, don't fail, while there's no token |
+| `Restart = "always"`, `RestartSec = 5` | Reconnect after Wi-Fi drops |
+| No `LoadCredential` | It fails in this container (`243/CREDENTIALS`); it needs a private mount |
 
 ### health.nix
 
@@ -138,10 +158,10 @@ Storage (UFS)
 |---|---|---|
 | 22 | SSH (`ssh redmi-wifi`, or `ssh redmi` over USB with `adb forward tcp:2222 tcp:22`) | Alpine |
 | 2200 | SSH (`ssh redmi-nixos`) | this host |
-| 3923 (localhost only) | copyparty: `ssh -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923` on the PC | this host |
-| 8080 | FileBrowser Quantum: `http://<phone IP>:8080` | this host |
+| 3923 (localhost only) | copyparty: `https://cp.<domain>`, or `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923` on the PC | this host |
+| 8080 (localhost only) | FileBrowser Quantum: `https://files.<domain>`, or `ssh -N -L 8080:localhost:8080 redmi-nixos`, then `http://localhost:8080` | this host |
 
-Plain `http://` is unencrypted. Use it at home, or through Tailscale from outside.
+The public hostnames go through Cloudflare Tunnel, behind Cloudflare Access (email one-time code), with 1 Access application each: Quantum for family only, copyparty for family and guests (SETUP.md §10.9). Their names live in the Cloudflare dashboard, not in this repo. No port on the phone is open to the network except SSH.
 
 ## Secrets (on the phone only, not in git)
 
@@ -149,9 +169,10 @@ Plain `http://` is unencrypted. Use it at home, or through Tailscale from outsid
 |---|---|---|
 | `/var/lib/copyparty/accounts.conf` | copyparty password (`[accounts]` → `chicken: <password>`) | `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
 | `/var/lib/filebrowser-quantum/admin.env` | FileBrowser Quantum admin password (`FILEBROWSER_ADMIN_PASSWORD=…`) | `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
-| `/var/lib/filebrowser-quantum/database.db` | Quantum users, settings, share links | (binary) |
+| `/var/lib/filebrowser-quantum/database.db` | Quantum users (including family emails), settings, share links | (binary) |
+| `/var/lib/cloudflared/token` | Cloudflare Tunnel token: anyone with it can run your tunnel | `ssh redmi-nixos sudo cat /var/lib/cloudflared/token` |
 
-How these were created, and how to recreate them: SETUP.md §10.7 (copyparty) and §10.8 (FileBrowser Quantum). The copyparty login form only asks for the password.
+How these were created, and how to recreate them: SETUP.md §10.7 (copyparty), §10.8 (FileBrowser Quantum) and §10.9 (Cloudflare Tunnel). The copyparty login form only asks for the password.
 
 ## Deploying changes
 
@@ -194,6 +215,6 @@ then, inside Alpine, `doas setup/nixos-bootstrap/nixos-install-root.sh <that pat
 | No user namespaces | Container started from a chroot (SETUP.md §9.6) | Nix sandbox off; browser and Flatpak-style sandboxes reduced |
 | No pids cgroup / resource limits | Android keeps cgroup controllers on v1 | `TasksMax`, `MemoryMax` etc. aren't enforced |
 | No GPU | Android's GPU driver (kgsl) isn't supported by stock Mesa | Software rendering only |
-| No per-user storage quotas in FileBrowser Quantum | "File space quotas" is still in progress upstream (its feature table marks it 🚧) | Size limits come from copyparty instead (the 10 GiB `/guest` folder) |
+| No per-user storage quotas in FileBrowser Quantum | "File space quotas" is still in progress upstream (its feature table marks it 🚧) | Size limits come from copyparty instead (the 10 GiB `/tmp` folder) |
 | No mobile data in headless mode | Android's telephony service is part of the framework that headless mode stops | Mobile data only with headless mode off (`rm /data/alpine/headless`), managed by Android |
 | CPU class | Snapdragon 685, roughly a Celeron N5100 / Pentium Silver N5000 | Fine for file serving and light services |
