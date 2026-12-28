@@ -12,6 +12,7 @@ in
     ./copyparty.nix
     ./quantum.nix
     ./cloudflared.nix
+    ./akon-sync.nix
     ./health.nix
   ];
 
