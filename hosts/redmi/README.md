@@ -108,7 +108,7 @@ In 1.5.2 the config layout differs from Quantum's current docs (which describe v
 
 | Setting | Why |
 |---|---|
-| `cloudflared tunnel --no-autoupdate run --token-file /var/lib/cloudflared/token` | Runs the tunnel created in the Cloudflare dashboard. The token stays in a file on the phone. Hostnames and their targets are configured in the dashboard, not here, so the domain stays out of git |
+| `cloudflared tunnel --no-autoupdate --protocol http2 run --token-file /var/lib/cloudflared/token` | Runs the tunnel created in the Cloudflare dashboard. `--protocol http2` (TCP) instead of QUIC, which dropped connections on delayed packets and caused `502`s. The token stays in a file on the phone. Hostnames and their targets are configured in the dashboard, not here, so the domain stays out of git |
 | `users.users.cloudflared`, `User`/`Group = "cloudflared"`, `StateDirectory = "cloudflared"` | Its own account, owner of `/var/lib/cloudflared` |
 | `unitConfig.ConditionPathExists = "/var/lib/cloudflared/token"` | Skip, don't fail, while there's no token |
 | `Restart = "always"`, `RestartSec = 5` | Reconnect after Wi-Fi drops |
@@ -206,6 +206,10 @@ nix build --eval-store auto --store ssh-ng://redmi-wifi --no-link --print-out-pa
 ```
 
 then, inside Alpine, `doas setup/nixos-bootstrap/nixos-install-root.sh <that path> /var/lib/machines/redmi` and `doas rc-service nixos start` (SETUP.md §10.3–13.5).
+
+## Performance
+
+With the headless wakelock in place (SETUP.md §4.9 Step 5): one `gcc -O2` compile of `zstd_compress.c` takes 5.0 s (the i7-13700HX laptop: 1.2 s), 8 in parallel 9.6 s. About 4 times slower per core and about 9 times slower overall than the laptop. Fine for services and small builds; build large packages elsewhere. Without the wakelock the phone suspends constantly and everything is 10 to 100 times slower.
 
 ## Limits of this host
 

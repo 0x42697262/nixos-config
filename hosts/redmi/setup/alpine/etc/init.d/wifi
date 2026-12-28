@@ -21,6 +21,7 @@ start() {
 	wpa_supplicant -B -i "${IFACE}" -D nl80211 -c "${WPA_CONF}" \
 		-P /run/wpa_supplicant.${IFACE}.pid
 	udhcpc -i "${IFACE}" -b -p /run/udhcpc.${IFACE}.pid -x hostname:redmi
+	( sleep 10; iw dev "${IFACE}" set power_save off ) >/dev/null 2>&1 &
 	eend $?
 }
 

@@ -4,3 +4,4 @@ stop
 sleep 3
 "${0%/*}/alpine-mount"
 chroot "$ALPINE_ROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /sbin/rc-service wifi start
+echo redmi-server > /sys/power/wake_lock

@@ -1,4 +1,5 @@
 #!/system/bin/sh
 ALPINE_ROOT=${ALPINE_ROOT:-/data/alpine/rootfs}
 chroot "$ALPINE_ROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /sbin/rc-service wifi stop
+echo redmi-server > /sys/power/wake_unlock
 start

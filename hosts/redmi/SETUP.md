@@ -403,7 +403,7 @@ Android root shell:
 Inside Alpine (with Android still running, so there's internet):
 
 ```
-$ doas apk add wpa_supplicant iproute2
+$ doas apk add wpa_supplicant iproute2 iw
 ```
 
 PC, copy Android's saved network into Alpine (`setup/phone/wifi-import.sh`):
@@ -430,8 +430,8 @@ $ adb shell su -c rm /data/local/tmp/wifi-import.sh
 |---|---|---|
 | `alpine/etc/init.d/wifi` | `/etc/init.d/wifi` (Alpine) | OpenRC service: routing reset, fixed MAC, `wpa_supplicant`, DHCP |
 | `alpine/etc/conf.d/wifi` | `/etc/conf.d/wifi` (Alpine) | `IFACE`, `WPA_CONF`, `MAC` |
-| `phone/alpine-bin/android-off` | `/data/alpine/bin/android-off` | `stop`, then `rc-service wifi start` in Alpine |
-| `phone/alpine-bin/android-on` | `/data/alpine/bin/android-on` | `rc-service wifi stop` in Alpine, then `start` |
+| `phone/alpine-bin/android-off` | `/data/alpine/bin/android-off` | `stop`, then `rc-service wifi start` in Alpine, then the wakelock (Step 5) |
+| `phone/alpine-bin/android-on` | `/data/alpine/bin/android-on` | `rc-service wifi stop` in Alpine, release the wakelock, then `start` |
 
 What `rc-service wifi start` runs, step by step:
 
@@ -447,11 +447,13 @@ ip rule add pref 32767 lookup default
 ip link set wlan0 down; ip link set wlan0 address $MAC; ip link set wlan0 up
 wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/wpa_supplicant/wpa_supplicant.conf -P /run/wpa_supplicant.wlan0.pid
 udhcpc -i wlan0 -b -p /run/udhcpc.wlan0.pid -x hostname:redmi
+( sleep 10; iw dev wlan0 set power_save off ) &
 ```
 
 - The MAC can only be changed while the interface is down.
 - `wpa_supplicant` connects to the network: `-B` runs it in the background, `-D nl80211` selects the standard Linux Wi-Fi interface, `-P` writes a PID file for `stop()` [27].
 - `udhcpc` is BusyBox's DHCP client [31]. `-b` keeps trying in the background and renews the lease. Its default script (`/usr/share/udhcpc/default.script`) sets the address, the default route and `/etc/resolv.conf` from the router's answer. `-x hostname:redmi` tells the router the device name.
+- `iw dev wlan0 set power_save off` turns off Wi-Fi power saving, in which the Wi-Fi chip sleeps between the router's beacons and delays incoming packets [56]. It runs 10 seconds later, once `wpa_supplicant` is connected. Check with `doas iw dev wlan0 get power_save` (expected: `Power save: off`).
 
 PC, install:
 
@@ -494,6 +496,33 @@ Verified on this phone after `adb reboot`:
 | about 50 s | ADB up |
 | about 70 s | SSH over Wi-Fi up (still Android's Wi-Fi) |
 | about 2 min | `android-off` done: 0 apps, 7.06 GB free, Alpine's Wi-Fi on `192.168.254.111`, internet OK |
+
+#### Step 5: keep the phone awake (wakelock)
+
+Android puts the whole phone into **suspend** (CPUs stopped) whenever nothing holds a **wakelock**. Normally the framework holds one while it's busy; in headless mode nothing does, so Android's suspend service (`android.system.suspend-service`, which keeps running) suspends the phone after every short idle moment. Each wakeup (a network packet, a timer) costs time.
+
+Symptoms before the fix, all measured on this phone:
+
+| | Suspended | Awake (wakelock held) |
+|---|---|---|
+| Suspends | 24 in 28 s; 45,842 since boot (2.4 days) | 0 |
+| LAN ping to the phone | 214 ms average, up to 650 ms | 4.4 ms average |
+| SSH login (NixOS) | 5 to 15 s | 0.67 s |
+| Shell loop (CPU-bound) | 180 s wall for 21 s of CPU | 12.8 s wall for 12.6 s of CPU |
+| One `gcc -O2` compile | 388 to 694 s | 5.0 s |
+| Cloudflare Tunnel | Connections time out (`timeout: no recent network activity`), visitors get `502 Bad Gateway` | Stable |
+
+The fix is one line at the end of `android-off`:
+
+```
+echo redmi-server > /sys/power/wake_lock
+```
+
+- Writing a name to `/sys/power/wake_lock` creates a kernel wakelock with that name; while it exists, the kernel refuses to suspend [55]. `android-on` writes the same name to `/sys/power/wake_unlock` before restarting Android, so Android's normal sleep behavior returns.
+- Check: `cat /sys/power/wake_lock` lists `redmi-server`, and `/sys/power/suspend_stats/success` stops increasing [55].
+- Cost: the CPUs idle instead of suspending. On the charger that's a little more power and heat; the battery cap (§4.8) is unaffected.
+
+> **Note:** The suspends are invisible to most tools. `top` shows idle CPUs and `/proc/stat` shows idle time, while processes count as running. The giveaways are the counter `/sys/power/suspend_stats/success` climbing every second, and wall-clock time far exceeding CPU time (`time` reports `CPU 2%` for a CPU-bound job).
 
 ### 4.10 GUI apps on the PC (waypipe)
 
@@ -584,6 +613,10 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | Quantum: a new family member sees no folders | Deny by default | `sudo quantum-grant <email>` or User Management (§10.8) |
 | Quantum: saving a user fails with `scope folder does not exist` | `Personal` needs `/srv/storage/users/<email>` first | Create the folder, or use `quantum-grant` (§10.8) |
 | Quantum: access is correct but the sidebar doesn't show a source | Sidebar links are a separate per-user list | Pencil icon next to **Links** (§10.8) |
+| After a reboot: Cloudflare `Error 1033`, and `Unit cloudflared-tunnel.service could not be found` (also Quantum and copyparty missing) | The container booted an old system: `/sbin/init` pointed at the install-time system instead of the profile | Re-link `/sbin/init` to the profile (§10.3) and `rc-service nixos restart`; right away: `sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch` |
+| Phone unreachable at its usual IP after a reboot | DHCP gave it a different address | Use the router's name `redmi` or check the router's client list; `adb shell ip -4 addr show wlan0` over USB |
+| Everything slow: SSH logins take seconds, LAN ping hundreds of ms, compiles take minutes, Cloudflare `502 Bad Gateway` | The phone keeps suspending: no wakelock in headless mode. `cat /sys/power/suspend_stats/success` rises every few seconds | `echo redmi-server > /sys/power/wake_lock` (Android root); permanent via `android-off` (§4.9 Step 5) |
+| `cloudflared`: `timeout: no recent network activity`, `failed to accept QUIC stream` | Delayed packets (suspend, Wi-Fi power saving) exceed QUIC's idle timeout | Wakelock (§4.9 Step 5), Wi-Fi power saving off (§4.9 Step 2), `--protocol http2` (§10.9) |
 | copyparty log lines appear minutes late | Python buffers output to the journal | `PYTHONUNBUFFERED = "1"` (§10.7) |
 | A shell heredoc containing Markdown runs parts of it as commands | Inner `<<'EOF'` blocks end the outer heredoc early | Write such files with an editor or a different delimiter, never nested `EOF` |
 | `systemd-nspawn`: `Failed to open system bus: No such file or directory` | nspawn tries to register with the host's systemd over D-Bus | `--register=no --keep-unit` (§10.4) |
@@ -943,7 +976,9 @@ Inside Alpine, install that path as the container's system:
 $ doas setup/nixos-bootstrap/nixos-install-root.sh /nix/store/pax7…-nixos-system-redmi-… /var/lib/machines/redmi
 ```
 
-- `nixos-install-root.sh` does what `nixos-install` does for a container. `nix copy --to "local?root=$ROOT"` copies the system into a **separate store** under the container root, `nix-env --store … -p …/profiles/system --set` registers it as the system profile, and `/sbin/init` links to the system's `init` script (NixOS stage 2, which runs activation and then starts systemd).
+- `nixos-install-root.sh` does what `nixos-install` does for a container. `nix copy --to "local?root=$ROOT"` copies the system into a **separate store** under the container root, `nix-env --store … -p …/profiles/system --set` registers it as the system profile, and `/sbin/init` links to `/nix/var/nix/profiles/system/init`: the `init` script (NixOS stage 2, which runs activation and then starts systemd) of whatever system the profile currently points to.
+
+> **Warning:** Link `/sbin/init` to the **profile**, not to a specific `/nix/store/…-nixos-system-…/init`. Deploys (`nixos-rebuild switch`) update the profile but never `/sbin/init`, so a store-path link boots the **install-time system** after every reboot: here that meant no Cloudflare tunnel (visitors got `Error 1033`), no Quantum, no copyparty. Check after a reboot: `readlink -f /run/booted-system` must equal `readlink -f /nix/var/nix/profiles/system`. Fix an existing install (Alpine, as root): `ln -sfn /nix/var/nix/profiles/system/init /var/lib/machines/redmi/sbin/init`, then `rc-service nixos restart`.
 
 ### 10.4 Running it with systemd-nspawn
 
@@ -964,7 +999,7 @@ systemd-nspawn -D /var/lib/machines/redmi -M redmi --boot --register=no --keep-u
 
 | Flag | Why (what failed without it) |
 |---|---|
-| `--boot` | Run `/sbin/init` as PID 1 |
+| `--boot` | Run `/sbin/init` (the current system profile's `init`) as PID 1 |
 | `--register=no --keep-unit` | Without them: `Failed to open system bus`. nspawn asks the host's systemd (over D-Bus) to register the machine and create a scope unit, and Alpine has no systemd [41] |
 | `--resolv-conf=copy-host` | DNS from Alpine's `/etc/resolv.conf` |
 | `--kill-signal=SIGRTMIN+3` | When nspawn gets `SIGTERM` (OpenRC stopping the service), it sends systemd's "power off" signal to the container [41] |
@@ -1198,7 +1233,7 @@ The second command waits for input: paste the token, press **Enter**, then **Ctr
 
 | Setting | Why |
 |---|---|
-| `cloudflared tunnel --no-autoupdate run --token-file /var/lib/cloudflared/token` | Runs the dashboard-managed tunnel. `--token-file` reads the token from a file, so it isn't in the Nix store or the process list [51]. Updates come from nixpkgs, not cloudflared itself |
+| `cloudflared tunnel --no-autoupdate --protocol http2 run --token-file /var/lib/cloudflared/token` | Runs the dashboard-managed tunnel. `--protocol http2` uses TCP instead of the default QUIC (UDP) [51]: QUIC dropped all connections when packets were delayed (`timeout: no recent network activity`), causing `502` errors. `--token-file` reads the token from a file, so it isn't in the Nix store or the process list [51]. Updates come from nixpkgs, not cloudflared itself |
 | `users.users.cloudflared`, `User`/`Group = "cloudflared"` | Its own account, not root |
 | `StateDirectory = "cloudflared"`, mode `0700` | `/var/lib/cloudflared`, owned by `cloudflared` |
 | `unitConfig.ConditionPathExists` | Skips the service until the token exists, instead of failing |
@@ -1285,5 +1320,7 @@ PostgreSQL needs a small amount of System V shared memory, and `CONFIG_SYSVIPC` 
 52. Cloudflare: Publish a self-hosted application to the Internet. <https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/>
 53. Cloudflare: One-time PIN login. <https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/>
 54. Cloudflare: Create custom headers for Cloudflare Access-protected origins with Workers (shows the `Cf-Access-Authenticated-User-Email` header). <https://developers.cloudflare.com/cloudflare-one/tutorials/access-workers/>
+55. Linux kernel ABI: `/sys/power` (`wake_lock`, `wake_unlock`, `suspend_stats`). <https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-power>
+56. Linux wireless: `iw` (`power_save`). <https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html>
 
 Further reading on the Alpine wiki (blocks automated access, so these weren't machine-verified; open them in a browser): *Alpine Linux in a chroot*, *OpenRC*, *Alpine Package Keeper*, *Doas*, *OpenSSH*, *Setting the timezone*, all under <https://wiki.alpinelinux.org/>.
