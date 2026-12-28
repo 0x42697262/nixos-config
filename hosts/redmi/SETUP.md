@@ -587,7 +587,8 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | copyparty web UI | `https://cp.<domain>` (email code), or `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923`; password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
 | Give someone Quantum folders | `ssh redmi-nixos sudo quantum-grant <email>` (after their first login), `--admin` for full access |
 | File services status | `systemctl status copyparty filebrowser-quantum cloudflared-tunnel` (NixOS) |
-| Battery and storage health | `ssh redmi-nixos phone-health` (PC); explained in `README.md` |
+| Battery and storage health | `ssh redmi-nixos sudo phone-health` (PC; without `sudo` all but the akon-sync backup age); explained in `README.md` |
+| akon-sync status, invite, backup now | `systemctl status akon-sync`; `sudo akon-sync-invite`; `sudo systemctl start akon-sync-backup` (NixOS); details in §10.11 |
 | Battery state and cap log | `cat /sys/class/power_supply/battery/{capacity,status}; doas tail /var/log/battery-cap.log` (Alpine) |
 | Change the charge cap | Edit `/etc/conf.d/battery-cap`, then `doas rc-service battery-cap restart` (Alpine) |
 
@@ -1263,6 +1264,92 @@ copyparty sees every request as coming from `127.0.0.1` (from `cloudflared`). `x
 ### 10.10 What can't run here: PostgreSQL
 
 PostgreSQL needs a small amount of System V shared memory, and `CONFIG_SYSVIPC` is one of the 3 options that break Xiaomi's drivers (§9.5). So anything that **requires** PostgreSQL won't run: GitLab, Immich. Choose software that works with SQLite or MariaDB instead, for example **Forgejo** (`services.forgejo`, `database.type = "sqlite3"`) as a Git server.
+
+### 10.11 Sync server (akon-sync)
+
+akon-sync is the self-hosted sync server of Akon Money: the phones of the people you invite sync their encrypted expense data through it. It stores only ciphertext and never needs its public hostname. Its full runbook is in the akon-money repository: [`server/selfhost/README.md`](https://github.com/0x42697262/akon-money/blob/main/server/selfhost/README.md). `sync.example.com` below stands for your hostname; keep the real one out of git.
+
+The config is `hosts/redmi/akon-sync.nix` (explained in `README.md`): the akon-money flake's module, port `8790` on localhost, invite-only registration, daily backups to `/var/backup/akon-sync`.
+
+#### Step 1: pin akon-money and deploy (PC)
+
+`flake.nix` has the input `akon-money = github:0x42697262/akon-money`, but `flake.lock` has no entry for it yet. Without one, Nix locks the input by itself to whatever akon-money's GitHub `main` is at that moment: an older `main` has no `nixosModules`, so redmi fails to evaluate (`attribute 'nixosModules' missing`), and a deploy of **any other host** quietly writes that unreviewed rev into `flake.lock`. So, in this order, before any deploy:
+
+1. Push akon-money's reviewed `main` to GitHub.
+2. Merge the akon-sync branch into `main` here.
+3. Lock and commit, then deploy:
+
+```
+$ cd ~/nixos-config
+$ nix flake update akon-money
+$ git diff flake.lock            # only akon-money and its inputs added, its rev the reviewed commit
+$ git add flake.lock && git commit -m 'flake: lock akon-money'
+$ nixos-rebuild switch --flake .#redmi --target-host redmi-nixos --build-host redmi-nixos --sudo
+```
+
+- Never lock it to a local path (`git+file://…`). It would deploy from this PC (the PC fetches the sources and copies them to the phone), but the committed lock would point at an unpushed local checkout that no other machine or clone can resolve, and it skips the rule that the server runs a reviewed, pushed commit.
+- The first deploy compiles akon-sync on the phone (Rust; not in `cache.nixos.org`), so it takes longer than usual.
+- After the deploy `akon-sync.service` is `inactive`: it waits for the setup file (Step 2). That's expected.
+
+#### Step 2: the server setup (once)
+
+```
+$ ssh redmi-nixos sudo akon-sync setup
+$ ssh redmi-nixos sudo systemctl start akon-sync
+```
+
+- `setup` prints the **public key** (64 hex digits). The app pins it; you need it in Step 4. `ssh redmi-nixos sudo akon-sync public-key` prints it again.
+- **Copy the secret to 2 offline places** (a password manager and a USB stick): `ssh redmi-nixos sudo cat /var/lib/akon-sync/server-setup`. Losing it locks every account out; `setup` never replaces an existing one.
+- Check: `ssh redmi-nixos curl -s http://127.0.0.1:8790/v1/head` answers `{"code":"Unauthenticated"}`, and `journalctl -u akon-sync` shows `listening on 127.0.0.1:8790 (registration: invite)`.
+
+#### Step 3: the tunnel hostname (Cloudflare dashboard)
+
+Your tunnel (§10.9) → **Public hostnames** → add `sync.example.com` → `http://127.0.0.1:8790`.
+
+- **No Access application** for this hostname: the app talks to the server directly and can't do an email login. Sign-up is protected by invites instead.
+- Then add a WAF rate-limiting rule on that hostname (**Security → WAF → Rate limiting rules**): the server limits itself, but the edge keeps a flood off the phone's CPU.
+
+#### Step 4: the app build (GitHub, akon-money repository)
+
+**Settings → Secrets and variables → Actions → Variables** (variables, not secrets: both are public values):
+
+| Variable | Value |
+|---|---|
+| `AKON_SYNC_SERVER_URL` | `https://sync.example.com` (your hostname) |
+| `AKON_SYNC_SERVER_KEY` | The public key from Step 2 |
+
+Then tag a release (akon-money's `AGENTS.md`, Releases); the release workflow builds them into the app.
+
+#### Step 5: invites and phones
+
+```
+$ ssh redmi-nixos sudo akon-sync-invite
+```
+
+It prints a one-time code, valid for 7 days. On each phone: export a `.db` backup in the app first, install the release, then sign up with the code. One code per person. `sudo akon-sync invite --list` lists them (without their codes), `sudo akon-sync invite --revoke <code>` deletes one, `sudo akon-sync account` lists the accounts.
+
+#### Backups and restore
+
+`akon-sync-backup.timer` writes `/var/backup/akon-sync/sync-<time>.db` daily (consistent, integrity-checked, `0600`) and keeps the newest 14. `phone-health` shows the newest one's age. Backups hold what the server holds, **not** `server-setup`: keep that separately (Step 2). The backups **never leave the phone**: they sit on the same partition as the live database, so losing the phone loses both. For an off-phone copy, now and then: `ssh redmi-nixos sudo cat /var/backup/akon-sync/sync-<time>.db > sync-<time>.db` on the PC (it's ciphertext, safe on any disk); restoring it on a new server also needs the offline copy of `server-setup`. A backup taken before anyone signed up is refused by `restore` ("no backup of this server"); there's nothing in it to restore anyway.
+
+Restore (a server rollback), with an **absolute** path: the commands run as the `akon-sync` user, which can't read a relative path in your home folder.
+
+```
+$ ssh redmi-nixos 'bash -s' <<'EOF'
+set -e
+B=/var/backup/akon-sync/sync-<time>.db
+sudo systemctl stop akon-sync
+sudo akon-sync check --file "$B"
+sudo akon-sync restore "$B"
+sudo systemctl start akon-sync
+EOF
+```
+
+- `ls` the folder first: `ssh redmi-nixos sudo ls /var/backup/akon-sync`.
+- The replaced database is kept as `/var/lib/akon-sync/sync.db.before-restore`. On any failure `restore` changes nothing.
+- Devices that synced after the backup notice the rollback: on the one with the newest data, run **Reset the server copy**; the others re-join. Invites redeemed after the backup work again until they expire; revoke any you don't want.
+
+> **Note:** In this container the module's `IPAddressAllow`, `MemoryMax` and `TasksMax` are accepted but not enforced (no BPF firewall, no cgroup controllers, §10.4). The localhost bind keeps the network out; it doesn't keep out other programs on the phone itself, which share its network.
 
 ## References
 

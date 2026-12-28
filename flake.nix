@@ -13,6 +13,10 @@
       url = "github:0x42697262/boxhead2play-multiplayer/main";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    akon-money = {
+      url = "github:0x42697262/akon-money";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-cachyos-kernel.url = "github:xddxdd/nix-cachyos-kernel/release";
     lanzaboote = {
       url = "github:nix-community/lanzaboote/v1.2.0";

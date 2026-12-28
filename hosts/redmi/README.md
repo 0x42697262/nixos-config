@@ -9,7 +9,7 @@ The full build and rescue guide, from regaining access to the phone up to this c
 ```
 Android kernel (custom build, SETUP.md §9) ── Android init + vendor services + adbd + Magisk
   └─ Alpine Linux chroot: OpenRC, sshd :22, Wi-Fi in headless mode, battery cap, nix-daemon
-       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty 127.0.0.1:3923, FileBrowser Quantum 127.0.0.1:8080, cloudflared
+       └─ systemd-nspawn ── this host (NixOS): systemd, sshd :2200, copyparty 127.0.0.1:3923, FileBrowser Quantum 127.0.0.1:8080, akon-sync 127.0.0.1:8790, cloudflared
 ```
 
 - **Android stays.** Its kernel, init and vendor services drive the hardware (Wi-Fi firmware, storage encryption, charging). In headless mode its app layer is stopped (SETUP.md §4.9).
@@ -25,6 +25,7 @@ Android kernel (custom build, SETUP.md §9) ── Android init + vendor service
 | `copyparty.nix` | copyparty file server (systemd service written here; nixpkgs has no module) |
 | `quantum.nix` | FileBrowser Quantum web file manager (systemd service written here; nixpkgs has the package but no module) |
 | `cloudflared.nix` | Cloudflare Tunnel: the public, Access-protected way in |
+| `akon-sync.nix` | akon-sync, the self-hosted Akon Money sync server (module from the `akon-money` flake input) |
 | `health.nix` | The `phone-health` command: battery and storage health report |
 | `SETUP.md` | ArchWiki-style guide for the whole phone |
 | `setup/` | Scripts and config files used by SETUP.md (Alpine, kernel build, NixOS bootstrap) |
@@ -114,12 +115,26 @@ In 1.5.2 the config layout differs from Quantum's current docs (which describe v
 | `Restart = "always"`, `RestartSec = 5` | Reconnect after Wi-Fi drops |
 | No `LoadCredential` | It fails in this container (`243/CREDENTIALS`); it needs a private mount |
 
+### akon-sync.nix
+
+The sync server of [Akon Money](https://github.com/0x42697262/akon-money), from its own flake (`inputs.akon-money`, imported here only, so no other host gets it). The module defines the service, its user, its folders and its backup timer; this file only sets the options. First-time steps, backups and restore: SETUP.md §10.11.
+
+| Setting | Why |
+|---|---|
+| `imports = [ inputs.akon-money.nixosModules.akon-sync ]` | The module (`services.akon-sync.*`), with akon-money's own package as the default. `flake.nix` sets `inputs.nixpkgs.follows = "nixpkgs"`, so it builds against this repo's nixpkgs and shares its libraries; the Rust compiler still comes from akon-money's pinned `rust-overlay` |
+| `port = 8790` | Localhost only (the module's default `listenAddress = "127.0.0.1"`). Free here: 22, 2200, 3923, 8080 and 20241 (cloudflared's metrics) are taken |
+| `registration = "invite"` | Sign-up needs a one-time code from `sudo akon-sync-invite`. The URL is public, so strangers must not be able to create accounts |
+| `backupDir = "/var/backup/akon-sync"`, `backupKeep = 14` | A daily backup, the newest 14 kept, in a `0700 akon-sync` folder **outside** `/srv/storage`: there the `storage` account (copyparty, Quantum) could rename or delete them, and `akon-sync` couldn't enter the folder |
+| No hostname | The server never needs its public name; it lives only in the Cloudflare dashboard and in the akon-money GitHub variables |
+
+What the module adds: the `akon-sync` system user; `/var/lib/akon-sync` (`0700`, the database and the secret `server-setup`); `akon-sync.service`, hardened, which waits for `server-setup` (`ConditionPathExists`); `akon-sync-backup.timer` (daily); and 2 commands, `akon-sync` and `akon-sync-invite`, which switch to the `akon-sync` user when run with `sudo`. In this container `IPAddressAllow`, `MemoryMax` and `TasksMax` are accepted but not enforced (no BPF firewall and no cgroup controllers here); the localhost bind is what keeps the network out.
+
 ### health.nix
 
-`phone-health` prints a battery and storage report, like `smartctl` for this phone. The storage is UFS flash, which `smartctl` doesn't support, so it reads the kernel's `/sys` files instead. Run it as any user; no root needed, since the container can read `/sys`.
+`phone-health` prints a battery and storage report, like `smartctl` for this phone. The storage is UFS flash, which `smartctl` doesn't support, so it reads the kernel's `/sys` files instead. Run it as any user; no root needed, since the container can read `/sys`. Only the `newest backup` line needs `sudo` (`ssh redmi-nixos sudo phone-health`), because the backup folder is private to `akon-sync`.
 
 ```
-$ ssh redmi-nixos phone-health
+$ ssh redmi-nixos sudo phone-health
 Battery
   status           Discharging
   health           Good
@@ -136,6 +151,10 @@ Storage (UFS)
   wear (area B)    0-10% of rated life used
   spare blocks     normal
   filesystem       16G used of 227G (7%), 211G free
+
+Sync server (akon-sync)
+  service          active
+  newest backup    5.0 hours ago
 ```
 
 | Line | Source | How to read it |
@@ -148,6 +167,8 @@ Storage (UFS)
 | `wear (area A/B)` | `life_time_estimation_a/b` in the UFS controller's `health_descriptor/` | **Flash wear**, the UFS equivalent of SMART's "percentage used": `0x01` = 0–10%, each step +10%, `0x0B` = past rated life. The 2 values cover the chip's 2 memory types |
 | `spare blocks` | `eol_info` (same folder) | `normal`, then `WARNING` (80% of spare blocks used) and `CRITICAL` (90%). Back up and plan a replacement at `WARNING` |
 | `filesystem` | `df -h /` | Space on the phone's `/data` partition, which also holds Alpine and this container |
+| `service` | `systemctl is-active akon-sync` | `active`. `inactive` before `akon-sync setup` (SETUP.md §10.11). A `backup job FAILED` line appears when the last backup run failed |
+| `newest backup` | Newest `sync-*.db` in `/var/backup/akon-sync` | About 24 hours at most (daily timer). `STALE` after 2 days. `? (run with sudo)` without root |
 
 - `writeShellApplication` runs ShellCheck on the script during the build, and puts `coreutils` and `gawk` on its `PATH`.
 - The UFS controller folder is found by pattern (`/sys/devices/platform/soc/*.ufshc`); on this phone it's `4804000.ufshc`.
@@ -159,6 +180,7 @@ Storage (UFS)
 | 22 | SSH (`ssh redmi-wifi`, or `ssh redmi` over USB with `adb forward tcp:2222 tcp:22`) | Alpine |
 | 2200 | SSH (`ssh redmi-nixos`) | this host |
 | 3923 (localhost only) | copyparty: `https://cp.<domain>`, or `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923` on the PC | this host |
+| 8790 (localhost only) | akon-sync: `https://sync.example.com` (your hostname; **no** Access policy, the app can't do an email login), or `ssh -N -L 8790:localhost:8790 redmi-nixos` | this host |
 | 8080 (localhost only) | FileBrowser Quantum: `https://files.<domain>`, or `ssh -N -L 8080:localhost:8080 redmi-nixos`, then `http://localhost:8080` | this host |
 
 The public hostnames go through Cloudflare Tunnel, behind Cloudflare Access (email one-time code), with 1 Access application each: Quantum for family only, copyparty for family and guests (SETUP.md §10.9). Their names live in the Cloudflare dashboard, not in this repo. No port on the phone is open to the network except SSH.
@@ -171,8 +193,10 @@ The public hostnames go through Cloudflare Tunnel, behind Cloudflare Access (ema
 | `/var/lib/filebrowser-quantum/admin.env` | FileBrowser Quantum admin password (`FILEBROWSER_ADMIN_PASSWORD=…`) | `ssh redmi-nixos sudo cat /var/lib/filebrowser-quantum/admin.env` |
 | `/var/lib/filebrowser-quantum/database.db` | Quantum users (including family emails), settings, share links | (binary) |
 | `/var/lib/cloudflared/token` | Cloudflare Tunnel token: anyone with it can run your tunnel | `ssh redmi-nixos sudo cat /var/lib/cloudflared/token` |
+| `/var/lib/akon-sync/server-setup` | akon-sync's OPAQUE server setup. **Losing it locks every sync account out**; keep 2 offline copies | `ssh redmi-nixos sudo cat /var/lib/akon-sync/server-setup` |
+| `/var/lib/akon-sync/sync.db`, `/var/backup/akon-sync/` | akon-sync accounts and their encrypted data (ciphertext only) | (binary) |
 
-How these were created, and how to recreate them: SETUP.md §10.7 (copyparty), §10.8 (FileBrowser Quantum) and §10.9 (Cloudflare Tunnel). The copyparty login form only asks for the password.
+How these were created, and how to recreate them: SETUP.md §10.7 (copyparty), §10.8 (FileBrowser Quantum), §10.9 (Cloudflare Tunnel) and §10.11 (akon-sync). The copyparty login form only asks for the password.
 
 ## Deploying changes
 
@@ -187,6 +211,9 @@ nixos-rebuild switch --flake .#redmi --target-host redmi-nixos --build-host redm
 - The PC evaluates; the phone builds (it's `aarch64`) and activates. About 1 to 2 minutes for small changes; anything not in `cache.nixos.org` gets compiled on the phone (copyparty's Python dependencies took about 8 minutes once).
 - `git add` matters: flakes only see files tracked by git.
 - `Failed to read pids.max for control group …` messages are harmless (no pids cgroup controller on this kernel).
+- **akon-sync updates:** `nix flake update akon-money`, then the same command. A plain `nix flake update` also bumps akon-money to its newest `main` (the input has no pinned rev), so review akon-money's changes before deploying such an update. akon-sync is built on the phone (it isn't in `cache.nixos.org`), so the first deploy and each update compile Rust there. Take a backup first: `ssh redmi-nixos sudo systemctl start akon-sync-backup`.
+- **nixpkgs bumps rebuild akon-sync too:** it follows this repo's nixpkgs, so every nixpkgs update recompiles it on the phone (10+ minutes) at the next deploy. redmi's `stdenv.isLinux`/`stdenv.isDarwin is deprecated` warnings come from akon-money's `rust-overlay` pin on this newer nixpkgs; once nixpkgs removes those aliases, redmi stops evaluating until akon-money bumps `rust-overlay` (to fix in akon-money; the stopgap is dropping `follows` in `flake.nix`).
+- **First deploy with akon-sync:** until `flake.lock` has an `akon-money` entry, Nix locks it by itself to akon-money's GitHub `main` of the moment. An old `main` has no `nixosModules`, so redmi fails to evaluate, and deploying any other host quietly writes that unreviewed rev into `flake.lock`. Safe order: push akon-money, merge this branch, then `nix flake update akon-money` and commit the lock **before any deploy** (SETUP.md §10.11 Step 1).
 
 PC SSH aliases used above (in `~/.ssh/config`; template in `setup/host/ssh_config.snippet`):
 
