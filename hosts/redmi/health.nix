@@ -1,10 +1,12 @@
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 let
   phone-health = pkgs.writeShellApplication {
     name = "phone-health";
     runtimeInputs = with pkgs; [
       coreutils
+      findutils
       gawk
+      config.systemd.package
     ];
     text = ''
       B=/sys/class/power_supply/battery
@@ -74,6 +76,24 @@ let
         echo "  no UFS health descriptor found"
       fi
       df -h / | awk 'NR == 2 { printf "  %-16s %s used of %s (%s), %s free\n", "filesystem", $3, $2, $5, $4 }'
+
+      echo
+      echo "Sync server (akon-sync)"
+      printf '  %-16s %s\n' "service" "$(systemctl is-active akon-sync.service || true)"
+      if [ "$(systemctl is-failed akon-sync-backup.service || true)" = failed ]; then
+        printf '  %-16s %s\n' "backup job" "FAILED (journalctl -u akon-sync-backup)"
+      fi
+      backups=${config.services.akon-sync.backupDir}
+      if [ -r "$backups" ] && [ -x "$backups" ]; then
+        newest=$(find "$backups" -maxdepth 1 -name 'sync-*.db' -printf '%T@\n' | sort -n | tail -n 1)
+        if [ -n "$newest" ]; then
+          awk -v t="''${newest%.*}" -v now="$(date +%s)" 'BEGIN { s = now - t; if (s < 172800) printf "  %-16s %.1f hours ago\n", "newest backup", s / 3600; else printf "  %-16s %.1f days ago (STALE)\n", "newest backup", s / 86400 }'
+        else
+          printf '  %-16s %s\n' "newest backup" "none yet"
+        fi
+      else
+        printf '  %-16s %s\n' "newest backup" "? (run with sudo)"
+      fi
     '';
   };
 in
