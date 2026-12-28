@@ -587,7 +587,7 @@ Tested: `foot` opened as a window on a KDE Plasma (Wayland) desktop. waypipe 0.1
 | copyparty web UI | `https://cp.<domain>` (email code), or `ssh -N -L 3923:localhost:3923 redmi-nixos`, then `http://localhost:3923`; password only: `ssh redmi-nixos sudo cat /var/lib/copyparty/accounts.conf` |
 | Give someone Quantum folders | `ssh redmi-nixos sudo quantum-grant <email>` (after their first login), `--admin` for full access |
 | File services status | `systemctl status copyparty filebrowser-quantum cloudflared-tunnel` (NixOS) |
-| Battery and storage health | `ssh redmi-nixos phone-health` (PC); explained in `README.md` |
+| Battery and storage health | `ssh redmi-nixos sudo phone-health` (PC; without `sudo` all but the akon-sync backup age); explained in `README.md` |
 | akon-sync status, invite, backup now | `systemctl status akon-sync`; `sudo akon-sync-invite`; `sudo systemctl start akon-sync-backup` (NixOS); details in §10.11 |
 | Battery state and cap log | `cat /sys/class/power_supply/battery/{capacity,status}; doas tail /var/log/battery-cap.log` (Alpine) |
 | Change the charge cap | Edit `/etc/conf.d/battery-cap`, then `doas rc-service battery-cap restart` (Alpine) |
@@ -1273,16 +1273,21 @@ The config is `hosts/redmi/akon-sync.nix` (explained in `README.md`): the akon-m
 
 #### Step 1: pin akon-money and deploy (PC)
 
-`flake.nix` has the input `akon-money = github:0x42697262/akon-money`, but `flake.lock` has no entry for it yet. Once akon-money's `main` is on GitHub:
+`flake.nix` has the input `akon-money = github:0x42697262/akon-money`, but `flake.lock` has no entry for it yet. Without one, Nix locks the input by itself to whatever akon-money's GitHub `main` is at that moment: an older `main` has no `nixosModules`, so redmi fails to evaluate (`attribute 'nixosModules' missing`), and a deploy of **any other host** quietly writes that unreviewed rev into `flake.lock`. So, in this order, before any deploy:
+
+1. Push akon-money's reviewed `main` to GitHub.
+2. Merge the akon-sync branch into `main` here.
+3. Lock and commit, then deploy:
 
 ```
 $ cd ~/nixos-config
 $ nix flake update akon-money
+$ git diff flake.lock            # only akon-money and its inputs added, its rev the reviewed commit
 $ git add flake.lock && git commit -m 'flake: lock akon-money'
 $ nixos-rebuild switch --flake .#redmi --target-host redmi-nixos --build-host redmi-nixos --sudo
 ```
 
-- Never lock it to a local path (`git+file://…`): the phone builds from the lock, and a path on the PC doesn't exist there.
+- Never lock it to a local path (`git+file://…`). It would deploy from this PC (the PC fetches the sources and copies them to the phone), but the committed lock would point at an unpushed local checkout that no other machine or clone can resolve, and it skips the rule that the server runs a reviewed, pushed commit.
 - The first deploy compiles akon-sync on the phone (Rust; not in `cache.nixos.org`), so it takes longer than usual.
 - After the deploy `akon-sync.service` is `inactive`: it waits for the setup file (Step 2). That's expected.
 
@@ -1325,7 +1330,7 @@ It prints a one-time code, valid for 7 days. On each phone: export a `.db` backu
 
 #### Backups and restore
 
-`akon-sync-backup.timer` writes `/var/backup/akon-sync/sync-<time>.db` daily (consistent, integrity-checked, `0600`) and keeps the newest 14. `phone-health` shows the newest one's age. Backups hold what the server holds, **not** `server-setup`: keep that separately (Step 2). A backup taken before anyone signed up is refused by `restore` ("no backup of this server"); there's nothing in it to restore anyway.
+`akon-sync-backup.timer` writes `/var/backup/akon-sync/sync-<time>.db` daily (consistent, integrity-checked, `0600`) and keeps the newest 14. `phone-health` shows the newest one's age. Backups hold what the server holds, **not** `server-setup`: keep that separately (Step 2). The backups **never leave the phone**: they sit on the same partition as the live database, so losing the phone loses both. For an off-phone copy, now and then: `ssh redmi-nixos sudo cat /var/backup/akon-sync/sync-<time>.db > sync-<time>.db` on the PC (it's ciphertext, safe on any disk); restoring it on a new server also needs the offline copy of `server-setup`. A backup taken before anyone signed up is refused by `restore` ("no backup of this server"); there's nothing in it to restore anyway.
 
 Restore (a server rollback), with an **absolute** path: the commands run as the `akon-sync` user, which can't read a relative path in your home folder.
 
