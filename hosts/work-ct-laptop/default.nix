@@ -43,6 +43,9 @@
     nvidiaBusId = "PCI:1:0:0";
   };
 
+  myProfiles.zram.swappiness = 60;
+  myProfiles.memory.transparentHugepages.enabled = "madvise";
+
   myProfiles.graphics.intel.enable = true;
   myProfiles.power.intelLpmd.enable = true;
   myProfiles.firmware.cpu = "intel";
